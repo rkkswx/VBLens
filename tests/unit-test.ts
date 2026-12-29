@@ -5,6 +5,7 @@ import { selectCases, type Line } from '../src/core/decompiler/native';
 import { negate, printE, type E } from '../src/core/decompiler/ir';
 import { declareLocals, exprType, apiStruct } from '../src/core/decompiler/types';
 import { VB_CLASSES_BY_EVENT_GUID, VB_CLASSES_BY_NAME, INTERFACES_BY_GUID, lookupMember, BUNDLED_TYPELIBS } from '../src/core/data/vbclasses';
+import pcodeOpcodes from '../src/core/data/pcode-opcodes.json';
 
 let n = 0;
 const ok = (name: string, fn: () => void) => { fn(); n++; console.log('ok ', name); };
@@ -91,6 +92,16 @@ ok('common ActiveX controls are built in', () => {
   const names = [...iws.byOffset.values()].flat().map(m => m.name);
   assert.ok(names.includes('SendData') && names.includes('Connect'));
   assert.ok(lookupMember(iws, [...iws.byOffset.keys()].sort((a, b) => b - a)[0]));
+});
+
+ok('P-Code opcode table reflects visualbasic 0.7.2 sizes and formats', () => {
+  const tables = pcodeOpcodes as unknown as [number, string, string, number, number, string, number][][];
+  assert.equal(tables.length, 6);
+  assert.deepEqual(tables[2][0x64].slice(0, 3), [3, 'LitVar_Null', '%a']);
+  assert.deepEqual(tables[4][0x8c].slice(0, 3), [5, 'NextEachVar', '%a %l']);
+  assert.deepEqual(tables[4][0x96].slice(0, 3), [-1, 'OnGoto', '%L']);
+  assert.deepEqual(tables[4][0xc3].slice(0, 3), [11, 'LitVarCy', '%a %4 %4']);
+  assert.deepEqual(tables[4][0xc5].slice(0, 3), [11, 'LitVarDate', '%a %4 %4']);
 });
 
 console.log(`\n${n} checks passed`);

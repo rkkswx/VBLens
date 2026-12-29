@@ -2,7 +2,7 @@
 
 ## P-Code opcode table
 `src/core/data/pcode-opcodes.json` is derived from `data/opcodes.csv` of the
-[`visualbasic`](https://crates.io/crates/visualbasic) Rust crate (version 0.2.1),
+[`visualbasic`](https://crates.io/crates/visualbasic) Rust crate (version 0.7.2),
 licensed under the Apache License 2.0. The full license text is in
 `third_party/visualbasic-crate-LICENSE.txt`. Changes: converted to JSON and reduced to the
 fields used here (size, mnemonic, operand format, stack effects, category).

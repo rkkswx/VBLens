@@ -122,37 +122,56 @@ function disassemble(img: Image, project: VBProject, p: PCodeProc) {
     const info = TABLES[t]?.[op] ?? [0, 'InvalidExcode', '', 0, 0, '', 0];
     const [size, mn, fmt, pops, pushes, cat] = info;
     const ops: POperand[] = [];
-    let len = size;
-    if (size === -1) {
-      const n = (bytes[pos] | (bytes[pos + 1] << 8));
-      len = (lead >= 0 ? 2 : 1) + 2 + n;
-      ops.push({ k: '2', v: n, text: `(${n} bytes)` });
-      pos = start + len;
-    } else if (size <= 0) {
-      len = lead >= 0 ? 2 : 1;
-      pos = start + len;
-    } else {
-      // operands per format
-      const total = lead >= 0 ? size + 1 : size;
-      const end = start + total;
-      const specs = [...fmt.matchAll(/%([a-z0-9}])/g)].map(m => m[1]);
+    const decodeSpecs = (end: number) => {
+      const specs = [...fmt.matchAll(/%([a-zA-Z0-9}])/g)].map(m => m[1]);
+      const u16 = () => (bytes[pos] | (bytes[pos + 1] << 8));
+      const i16 = () => (u16() << 16) >> 16;
+      const i32 = () => (bytes[pos] | bytes[pos + 1] << 8 | bytes[pos + 2] << 16 | bytes[pos + 3] << 24);
       for (const sp of specs) {
         if (pos >= end) break;
-        const u16 = () => (bytes[pos] | (bytes[pos + 1] << 8));
-        const i16 = () => (u16() << 16) >> 16;
         switch (sp) {
           case '1': ops.push({ k: '1', v: bytes[pos], text: String(bytes[pos]) }); pos += 1; break;
           case '2': { const v = i16(); ops.push({ k: '2', v, text: v < 10 && v > -10 ? String(v) : '0x' + (v & 0xffff).toString(16) }); pos += 2; break; }
-          case '4': { const v = (bytes[pos] | bytes[pos + 1] << 8 | bytes[pos + 2] << 16 | bytes[pos + 3] << 24); ops.push({ k: '4', v, text: '0x' + (v >>> 0).toString(16) }); pos += 4; break; }
+          case '4': { const v = i32(); ops.push({ k: '4', v, text: '0x' + (v >>> 0).toString(16) }); pos += 4; break; }
           case 'a': { const v = i16(); ops.push({ k: 'a', v, text: frameName(v) }); pos += 2; break; }
           case 's': { const v = u16(); const s = constString(img, p.constPool, v); ops.push({ k: 's', v, text: s !== undefined ? JSON.stringify(s) : `cp[${v}]` }); pos += 2; break; }
           case 'l': { const v = u16(); targets.add(v); ops.push({ k: 'l', v, text: `loc_${hex(p.va + v)}`, target: p.va + v }); pos += 2; break; }
           case 'c': { const v = u16(); ops.push({ k: 'c', v, text: constRef(img, project, p.constPool, v) }); pos += 2; break; }
           case 'v': { const a = u16(); const b = bytes[pos + 2] | (bytes[pos + 3] << 8); ops.push({ k: 'v', v: a, v2: b, text: `[vtbl+0x${a.toString(16)}], ${b}` }); pos += 4; break; }
           case 'x': { const a = u16(); const b = bytes[pos + 2] | (bytes[pos + 3] << 8); ops.push({ k: 'x', v: a, v2: b, text: `${constRef(img, project, p.constPool, a)}, ${b}` }); pos += 4; break; }
+          case 'F': {
+            while (pos + 2 <= end) { const v = i16(); ops.push({ k: 'a', v, text: frameName(v) }); pos += 2; }
+            break;
+          }
+          case 'L': {
+            while (pos + 2 <= end) { const v = u16(); targets.add(v); ops.push({ k: 'l', v, text: `loc_${hex(p.va + v)}`, target: p.va + v }); pos += 2; }
+            break;
+          }
+          case 'N': {
+            while (pos + 2 <= end) { const v = u16(); const s = constString(img, p.constPool, v); ops.push({ k: 's', v, text: s !== undefined ? JSON.stringify(s) : `cp[${v}]` }); pos += 2; }
+            break;
+          }
+          case 'D': {
+            while (pos + 4 <= end) { const v = i32(); ops.push({ k: '4', v, text: '0x' + (v >>> 0).toString(16) }); pos += 4; }
+            break;
+          }
           default: break;
         }
       }
+    };
+    if (size === -1) {
+      const n = (bytes[pos] | (bytes[pos + 1] << 8));
+      pos += 2;
+      const end = Math.min(bytes.length, pos + n);
+      if (fmt) decodeSpecs(end);
+      else ops.push({ k: '2', v: n, text: `(${n} bytes)` });
+      pos = end;
+    } else if (size <= 0) {
+      pos = start + (lead >= 0 ? 2 : 1);
+    } else {
+      const total = lead >= 0 ? size + 1 : size;
+      const end = start + total;
+      decodeSpecs(end);
       pos = end;
     }
     p.insns.push({ va: p.va + start, off: start, len: pos - start, mn, cat, pops, pushes, ops, lead });
