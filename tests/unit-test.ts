@@ -11,6 +11,7 @@ import { buildFrmWithFrx, formatDeclareStatement, generateWin32ApiModule, resolv
 import { exportEvidenceCsv, exportEvidenceJson } from '../src/core/evidence/export';
 import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/core/evidence/model';
 import { runSemanticBenchmark } from '../src/core/benchmark/runner';
+import { formatCorpusMarkdown, summarizeCorpus, verifyCorpusGroundTruth, type CorpusBinaryMetrics } from '../src/core/benchmark/corpus';
 import { PCodeSimulator } from '../src/core/tracing/simulator';
 import { NativeSymbolicTracer } from '../src/core/tracing/nativeSymbolic';
 import { listAllRuntimeFunctions, lookupRuntimeFunction } from '../src/core/runtime/intelligence';
@@ -414,6 +415,29 @@ ok('Advanced Type Recovery infers COM ProgID, SAFEARRAY elements, ByRef params, 
   assert.match(decl[0].text, /Dim var_10 As Object\s+' COM: Scripting\.FileSystemObject/);
   assert.match(decl[1].text, /Dim var_14\(\) As String/);
   assert.match(decl[2].text, /UDT fields: \+0x00 Long, \+0x04 String/);
+});
+
+ok('Real Binary Corpus Benchmark validates ground-truth manifest and formats Markdown report', () => {
+  const sample: CorpusBinaryMetrics = {
+    fileName: 'App.exe', filePath: 'App.exe', fileSize: 65536, status: 'EVALUATED',
+    sha256: 'a'.repeat(64), vbVersion: 6, compileMode: 'Native x86', analysisMs: 42,
+    forms: { formCount: 2, controlCount: 30, decodeErrors: 0, cleanRate: 1, embeddedPictures: 3, frxSerializedCount: 2 },
+    decompilation: { totalProcedures: 40, sampledProcedures: 40, decompileErrors: 0, cleanRate: 1, namedProceduresRate: 0.9, typedLocalsCount: 25, typedParamsCount: 12, gotoCount: 2, unresolvedLines: 0 },
+    runtimeAndEvidence: { runtimeExportsUsed: 35, flaggedRuntimeApis: 2, evidenceExact: 50, evidenceReconstructed: 40, evidenceInferred: 5, evidenceUnresolved: 0, invalidResourceBounds: 0 },
+  };
+  const gt = verifyCorpusGroundTruth(
+    sample,
+    { fileName: 'App.exe', expectedCompileMode: 'Native x86', minForms: 2, minControls: 20, expectedSymbols: ['Form_Load'], expectedDeclares: ['MessageBoxA'] },
+    new Set(['form_load']),
+    new Set(['messageboxa']),
+  );
+  assert.equal(gt.passed, true);
+  sample.groundTruth = gt;
+  const rep = summarizeCorpus([sample]);
+  const md = formatCorpusMarkdown(rep);
+  assert.match(md, /VBLens Real Binary Corpus Benchmark Report/);
+  assert.match(md, /`App\.exe` \| VB6 Native x86 \| 2 \(0\) \| 30/);
+  assert.match(md, /\| PASS \|/);
 });
 
 console.log(`\n${n} checks passed`);

@@ -196,8 +196,9 @@ Open the local Vite URL (default `http://localhost:5174/`) and drop any VB5/VB6 
 ### Build & Verify
 ```bash
 npm run typecheck    # Strict TypeScript check
-npm run test:unit    # 22 core unit tests (including Advanced Type Recovery, MSVBVM60 intel & Native symbolic tracer)
-npm run benchmark    # Ground-truth semantic benchmark
+npm run test:unit    # 23 core unit tests (including Corpus Benchmark, Advanced Type Recovery & MSVBVM60 intel)
+npm run benchmark    # Ground-truth semantic benchmark (10/10 EXACT)
+npm run benchmark:corpus -- <exe-or-dir>  # Static real-binary VB5/VB6 corpus benchmark (Markdown + JSON)
 npm run build        # Single-file web bundle (dist/index.html)
 npm run build:mcp    # Standalone MCP server (dist-mcp/vblens-mcp.mjs)
 npm run desktop      # Launch Electron desktop app
