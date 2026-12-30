@@ -5,12 +5,13 @@ export type { ExecutionState, TraceEntry } from '../core/tracing/simulator';
 export type { SimValue } from '../core/tracing/stubs';
 export type { ProjectGraph, ProjectGraphNode, ProjectGraphEdge } from '../core/graph/projectGraph';
 export type { UnifiedResourceItem, ResourcePreviewPayload } from '../core/resources/explorer';
+export type { BinaryDiffReport } from '../core/diff/binaryDiff';
 export type Overview = ReturnType<Session['overview']>;
 export type FuncInfo = NonNullable<ReturnType<Session['funcInfo']>>;
 export type SearchResult = ReturnType<Session['search']>[number];
 export type Tok = import('../core/x86/format').Tok;
 
-export type TabKind = 'proc' | 'object' | 'form' | 'overview' | 'strings' | 'imports' | 'declares' | 'components' | 'evidence' | 'pgraph' | 'resources' | 'tracer' | 'hex' | 'grep';
+export type TabKind = 'proc' | 'object' | 'form' | 'overview' | 'strings' | 'imports' | 'declares' | 'components' | 'evidence' | 'pgraph' | 'resources' | 'diff' | 'tracer' | 'hex' | 'grep';
 export type ProcView = 'code' | 'asm' | 'graph' | 'split';
 export interface Tab {
   id: string;

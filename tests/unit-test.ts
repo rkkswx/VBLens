@@ -15,6 +15,8 @@ import type { PCodeProc } from '../src/core/pcode/pcode';
 import { SNAPSHOT_SCHEMA_VERSION, decodeSnapshot, encodeSnapshot, migrateSnapshot, sha256Hex, verifyBinaryMatch, type AnalysisProjectSnapshot } from '../src/core/database/schema';
 import { buildProjectGraph } from '../src/core/graph/projectGraph';
 import { listUnifiedResources } from '../src/core/resources/explorer';
+import { compareDiffSnapshots, type BinaryDiffSnapshot } from '../src/core/diff/binaryDiff';
+import { generateAnalysisReport } from '../src/core/evidence/report';
 import type { Image } from '../src/core/pe/pe';
 import type { Analysis } from '../src/core/analysis/analysis';
 import type { ParsedForm } from '../src/core/vb/forms';
@@ -267,6 +269,47 @@ ok('project intelligence graph & unified resource explorer build typed edges and
   assert.equal(res.length, 2);
   assert.equal(res[0].valid, true);
   assert.equal(res[1].valid, false);
+});
+
+ok('semantic binary diff matches shifted VAs and analysis report separates exact vs inferred items', () => {
+  const base: BinaryDiffSnapshot = {
+    fileName: 'v1.exe', sha256: '1'.repeat(64), projectName: 'App', compileMode: 'P-Code',
+    sections: [{ name: '.text', vsize: 4096, rawSize: 4096 }],
+    procedures: [
+      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x401000, size: 40, argBytes: 4, isPCode: true, fingerprint: 'aaaa' },
+      { key: 'Mod1.OldSub', name: 'OldSub', kind: 'proc', va: 0x401100, size: 20, argBytes: 0, isPCode: true, fingerprint: 'bbbb' },
+    ],
+    controls: [{ key: 'Form1.cmdOk', className: 'VB.CommandButton', caption: 'OK', propCount: 5, picCount: 0 }],
+    dependencies: ['declare:user32!MessageBoxA'],
+    strings: ['Hello'],
+    resources: [{ key: 'pe_rsrc:MANIFEST:MANIFEST #1', size: 100, mime: 'application/xml' }],
+  };
+  const target: BinaryDiffSnapshot = {
+    ...base,
+    fileName: 'v2.exe', sha256: '2'.repeat(64),
+    procedures: [
+      // Shifted VA (0x402000 vs 0x401000) but identical fingerprint -> unchanged!
+      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x402000, size: 40, argBytes: 4, isPCode: true, fingerprint: 'aaaa' },
+      { key: 'Mod1.NewSub', name: 'NewSub', kind: 'proc', va: 0x402200, size: 30, argBytes: 0, isPCode: true, fingerprint: 'cccc' },
+    ],
+    dependencies: ['declare:user32!MessageBoxA', 'declare:kernel32!Sleep'],
+  };
+  const diff = compareDiffSnapshots(base, target);
+  assert.equal(diff.identicalBinary, false);
+  assert.equal(diff.procedures.unchangedCount, 1);
+  assert.equal(diff.procedures.added.map(p => p.key).join(','), 'Mod1.NewSub');
+  assert.equal(diff.procedures.removed.map(p => p.key).join(','), 'Mod1.OldSub');
+  assert.deepEqual(diff.dependencies.added, ['declare:kernel32!Sleep']);
+
+  const html = generateAnalysisReport({
+    fileName: 'v1.exe', fileSize: 1024, sha256: '1'.repeat(64), projectName: 'App', compileMode: 'P-Code', vbVersion: 6,
+    objectCount: 1, procedureCount: 2, controlCount: 1, declareCount: 1, resourceCount: 1,
+    evidenceItems: [],
+    evidenceSummary: { total: 0, byConfidence: { HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 }, byStatus: { EXACT: 0, RECONSTRUCTED: 0, INFERRED: 0, APPROXIMATE: 0, UNRESOLVED: 0 }, byValidation: { UNREVIEWED: 0, VERIFIED: 0, CORRECTED: 0, DISPUTED: 0 }, byType: {} },
+    graphSummary: { nodeCount: 2, edgeCount: 1, unreachableCandidateCount: 0, byNodeKind: {}, byEdgeKind: {} },
+  }, 'html');
+  assert.match(html, /<!doctype html>/i);
+  assert.match(html, /EXACT Facts/);
 });
 
 console.log(`\n${n} checks passed`);

@@ -20,6 +20,8 @@ import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
 import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
 import { buildProjectGraph, type ProjectGraph } from './graph/projectGraph';
 import { getUnifiedResourcePayload, listUnifiedResources, type ResourcePreviewPayload, type UnifiedResourceItem } from './resources/explorer';
+import { compareDiffSnapshots, extractDiffSnapshot, type BinaryDiffReport } from './diff/binaryDiff';
+import { generateAnalysisReport } from './evidence/report';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   decodeSnapshot,
@@ -249,6 +251,7 @@ export class Session {
     out.push({ id: 'evidence', label: 'Evidence', kind: 'evidence' });
     out.push({ id: 'pgraph', label: 'Project Graph', kind: 'pgraph' });
     out.push({ id: 'resources', label: 'Resources', kind: 'resources', badge: String(this.img.resources.length + [...this.forms.values()].reduce((s, f) => s + f.controls.reduce((a, c) => a + c.pictures.length, 0), 0)) });
+    out.push({ id: 'diff', label: 'Binary Diff', kind: 'diff' });
     if (this.pcode.size > 0) out.push({ id: 'tracer', label: 'P-Code Tracer', kind: 'tracer', badge: String(this.pcode.size) });
     out.push({ id: 'hex', label: 'Hex view', kind: 'hex' });
     return out;
@@ -751,6 +754,38 @@ export class Session {
 
   resourcePayload(id: string): ResourcePreviewPayload | undefined {
     return getUnifiedResourcePayload(this.img, this.project, this.forms, id);
+  }
+
+  // --- semantic binary diff & offline analysis reports ------------------------------------
+  diffSnapshot() {
+    return extractDiffSnapshot(this.name, this.sha256, this.img, this.project, this.an, this.forms, this.pcode);
+  }
+
+  compareWithBytes(otherBytes: Uint8Array, otherName: string): BinaryDiffReport {
+    const other = new Session(otherBytes, otherName);
+    return compareDiffSnapshots(this.diffSnapshot(), other.diffSnapshot());
+  }
+
+  analysisReport(format: 'markdown' | 'html'): string {
+    const ev = this.evidence();
+    const g = this.projectGraph();
+    const controls = [...this.forms.values()].reduce((a, f) => a + f.controls.length, 0);
+    return generateAnalysisReport({
+      fileName: this.name,
+      fileSize: this.img.bytes.length,
+      sha256: this.sha256,
+      projectName: this.project.projectName,
+      compileMode: this.project.isPCode ? 'P-Code' : 'Native x86',
+      vbVersion: this.project.vbVersion ?? 6,
+      objectCount: this.project.objects.length,
+      procedureCount: this.an.funcs.length,
+      controlCount: controls,
+      declareCount: this.project.declares.length,
+      resourceCount: this.resources().length,
+      evidenceItems: ev.items,
+      evidenceSummary: ev.summary,
+      graphSummary: g.summary,
+    }, format);
   }
 
   // --- persistent analysis database snapshots ---------------------------------------------

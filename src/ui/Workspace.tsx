@@ -18,6 +18,7 @@ import { EvidenceView } from './views/EvidenceView';
 import { PCodeTracerView } from './views/PCodeTracerView';
 import { ProjectGraphView } from './views/ProjectGraphView';
 import { ResourceExplorerView } from './views/ResourceExplorerView';
+import { DiffView } from './views/DiffView';
 import { ProcInspector, ControlInspector, FileInspector } from './Inspector';
 import { copyText, store, vbIdentifierError } from './util';
 import { Palette, Prompt, XrefsDialog, XrefItem, ContextMenu, MenuItem, Peek, PeekData, Toast, Command } from './Overlays';
@@ -32,7 +33,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, diff: { title: 'Binary Diff', kind: 'diff' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -406,6 +407,19 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     inp.click();
   }, [persistSnapshot]); // eslint-disable-line
 
+  const exportReport = useCallback(async (format: 'html' | 'markdown') => {
+    try {
+      const content = await rpc.call<string>('analysisReport', [format]);
+      const ext = format === 'html' ? 'html' : 'md';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([content], { type: format === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' }));
+      a.download = `${ov.projectName || ov.fileName.replace(/\.\w+$/, '')}_report.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      say(`Exported ${a.download}`);
+    } catch (e) { say('Report export failed: ' + (e as Error).message, true); }
+  }, [ov]); // eslint-disable-line
+
   const loadTlb = async (f: File) => {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
@@ -542,6 +556,9 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
     { id: 'pgrp', label: 'Show project intelligence graph', run: () => openSingle('pgraph') },
     { id: 'rsrc', label: 'Show unified resource explorer', run: () => openSingle('resources') },
+    { id: 'diff', label: 'Compare with another binary (Diff)', run: () => openSingle('diff') },
+    { id: 'rephtml', label: 'Export HTML analysis report', run: () => exportReport('html') },
+    { id: 'repmd', label: 'Export Markdown analysis report', run: () => exportReport('markdown') },
     { id: 'trc', label: 'Open P-Code tracer simulator', run: () => openSingle('tracer') },
     { id: 'saveproj', label: 'Save analysis project (.vblens)', run: saveProjectFile },
     { id: 'loadproj', label: 'Load analysis project (.vblens)', run: loadProjectFile },
@@ -824,6 +841,7 @@ function TabBody(p: BodyProps) {
     case 'evidence': return <EvidenceBody {...p} />;
     case 'pgraph': return <ProjectGraphBody {...p} />;
     case 'resources': return <ResourcesBody {...p} />;
+    case 'diff': return <div className="view"><DiffView baseFileName={p.ov.fileName} onNavigateVA={p.navigate} say={p.say} /></div>;
     case 'tracer': return <div className="view"><PCodeTracerView fileName={p.ov.fileName} say={p.say} /></div>;
     case 'hex': return <HexBody {...p} />;
     case 'grep': return <GrepBody {...p} />;
