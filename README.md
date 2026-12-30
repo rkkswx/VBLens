@@ -8,15 +8,72 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-22d3ee?style=for-the-badge)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
+[![Electron](https://img.shields.io/badge/Electron-45-47848f?style=for-the-badge&logo=electron&logoColor=white)](package.json)
 [![P-Code](https://img.shields.io/badge/P--Code-visualbasic%200.7.2-8b6cff?style=for-the-badge)](THIRD_PARTY_NOTICES.md)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-37-3ddc97?style=for-the-badge)](#mcp-server-37-tools)
 
-[Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-37-tools) · [Security Model](#security-model) · [Attribution](#attribution-and-license)
+[Showcase](#interface-showcase) · [Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-37-tools) · [Security](#security-model)
+
+<br>
+
+<img src="docs/code.png" alt="VBLens decompiled Visual Basic code workspace" width="100%">
 
 </div>
 
 > [!NOTE]
-> This repository (`rkkswx/VBLens`) is an actively extended workstation fork of [SoWhatNaniv/VBLens](https://github.com/SoWhatNaniv/VBLens). It preserves the upstream native/P-Code decompiler, Electron desktop app, and MCP server while adding binary `.frx`/`.ctx` reconstruction, provenance-tracked evidence, a safe internal P-Code tracing simulator, persistent analysis snapshots, a project intelligence graph, a unified resource explorer, and semantic binary diffing.
+> This repository (`rkkswx/VBLens`) is an extended workstation fork of [SoWhatNaniv/VBLens](https://github.com/SoWhatNaniv/VBLens). It preserves the upstream native/P-Code decompiler, desktop app, and MCP server while adding binary `.frx`/`.ctx` reconstruction, provenance-tracked evidence, a safe internal P-Code tracing simulator, persistent analysis snapshots, a project intelligence graph, a unified resource explorer, and semantic binary diffing.
+
+---
+
+## Interface Showcase
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Project Overview & Intelligence
+Inspect VB5/VB6 headers, object tables, runtime usage, SHA-256 verification, and navigate the **Project Intelligence Graph** across forms, modules, classes, procedures, events, Win32 APIs, OCX components, and resources.
+
+</td>
+<td width="50%"><img src="docs/overview.png" alt="VBLens Project Overview"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/designer.png" alt="VBLens Form Designer"></td>
+<td width="50%" valign="top">
+
+### Visual Form Designer, Layers & Assets
+Decodes compiled binary form streams with twips-accurate geometry (including `ScaleMode = 3` containers), front-to-back sibling Z-order, classic Windows ActiveX/UserControl previews, a **Layers** drawer (per-control visibility and Bring-to-Front for stacked tab panels), and an **Embedded Assets** gallery with single-click image export.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Synchronized Code, Disassembly & Evidence
+View structured Visual Basic side-by-side with IA-32 or P-Code disassembly. Audit every recovered procedure, event, declaration, control, and resource in the **Evidence** tab—distinguishing confirmed `EXACT` binary facts from `INFERRED`, `APPROXIMATE`, and `UNRESOLVED` items with JSON/CSV and offline HTML/Markdown reports.
+
+</td>
+<td width="50%"><img src="docs/split.png" alt="VBLens split code and disassembly view"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/graph.png" alt="VBLens Control-Flow Graph"></td>
+<td width="50%" valign="top">
+
+### Control-Flow Graph & Safe P-Code Tracer
+Explore procedure CFGs with pan, zoom, and minimap. For P-Code executables, step through instructions inside the isolated internal **P-Code Tracing Simulator** (Step Into, Step Over, Continue, Breakpoints, Evaluation Stack, Locals/Args, explicit runtime stubs, and Trace JSON export) powered by the `visualbasic 0.7.2` opcode table.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Command Palette, Persistence & Binary Diff
+Jump anywhere with `Ctrl+K`, search decompiled code with `Ctrl+Shift+F`, auto-save/restore annotations via IndexedDB or portable `.vblens` project files, explore PE `.rsrc` + `.frx` assets in the **Unified Resource Explorer**, and compare two executable versions semantically with **Binary Diff**.
+
+</td>
+<td width="50%"><img src="docs/palette.png" alt="VBLens Command Palette"></td>
+</tr>
+</table>
 
 ---
 
@@ -24,16 +81,15 @@
 
 | Capability | Description |
 |---|---|
-| **Native x86 & P-Code Decompilation** | Recovers structured Visual Basic (`If/ElseIf`, `Select Case`, `For/Next`, `Do/Loop`, `Property Get/Let`, typed locals, Win32 struct arguments) from both Native IA-32 and P-Code executables. Includes the updated **`visualbasic 0.7.2`** 6-table P-Code opcode specification with variable-length operand decoding (`%F`, `%L`, `%N`, `%D`). |
-| **Accurate Form Designer & Layers** | Decodes compiled VB6 binary form streams with twips-accurate geometry (including `ScaleMode = 3` containers), front-to-back sibling Z-order, classic Windows previews for ActiveX/UserControls, a collapsible **Layers** drawer (per-control visibility and Bring-to-Front for stacked tab panels), and an **Embedded Assets** gallery. |
-| **VB6 IDE-Ready Project Export** | Exports a complete `.zip` workspace containing `.vbp`, `.frm` + binary **`.frx`**, `.ctl` + binary **`.ctx`** (real hex offsets for `Picture`, `Icon`, `List`, and multiline strings), `.bas`, `.cls`, curated **`modWin32Api.bas`** declarations, canonical ActiveX `Object=` versions, PE `VersionInfo` fields, and a 32-bit **`.res`** resource file. |
-| **Evidence & Provenance System** | Tracks deterministic provenance rules separating confirmed binary facts (`EXACT`) from `RECONSTRUCTED`, `INFERRED`, `APPROXIMATE`, and `UNRESOLVED` items. Supports analyst verification (`VERIFIED` / `DISPUTED`), priority review filtering, JSON/CSV export, and offline HTML/Markdown reports. |
-| **Safe P-Code Tracing Simulator** | Internal pure-TypeScript P-Code VM supporting Step Into, Step Over, Continue, Reset, Breakpoints, Evaluation Stack, FPU Stack, Locals/Arguments inspection, Call Stack, step limits, trace JSON export, explicit runtime stubs, and explicit `UNSUPPORTED` opcode reporting. |
-| **Persistent Analysis Database** | Computes synchronous binary **SHA-256**, auto-saves and auto-restores renames, comments, and evidence reviews in **IndexedDB**, detects binary changes on mismatch, and supports portable gzip-compressed **`.vblens`** project files with versioned schema migrations. |
-| **Project Intelligence Graph** | Maps Forms, Modules, Classes, UserControls, Procedures, Events, Controls, APIs, DLLs, OCX components, and Resources with evidence-backed typed edges (`OWNS`, `CALLS`, `IMPORTS`, `HANDLES_EVENT`, `USES_CONTROL`, `DEPENDS_ON`, `ACCESSES_RESOURCE`) and flags zero-static-caller procedures strictly as unreachable candidates. |
-| **Unified Resource Explorer** | Combines PE `.rsrc` entries (`ICON`, `BITMAP`, `MANIFEST`, `VERSION`, `RCDATA`, etc.) and Form `.frx`/`.ctx` embedded pictures in one view with bounds validation, DIB/ICO preview wrapping, hex/text previews, cross-reference navigation, and single-click export. |
-| **Semantic Binary & Procedure Diff** | Compares two VB5/VB6 executables independently of shifted virtual addresses across PE sections, procedures, events, controls, dependencies, resources, and strings, with Diff JSON export. |
-| **Automated Semantic Benchmark** | Ground-truth regression harness (`npm run benchmark`) measuring exact vs approximate vs unsupported reconstruction across control flow, expressions, type recovery, P-Code encoding, `.frx` serialization, API/OCX resolution, and evidence rule integrity. |
+| **Native x86 & P-Code Decompilation** | Recovers structured Visual Basic (`If/ElseIf`, `Select Case`, `For/Next`, `Do/Loop`, `Property Get/Let`, typed locals, Win32 struct arguments) from Native IA-32 and P-Code binaries, upgraded to the `visualbasic 0.7.2` P-Code opcode specification (`%F`, `%L`, `%N`, `%D`). |
+| **VB6 IDE-Ready Project Export** | Exports a `.zip` project containing `.vbp`, `.frm` + binary `.frx`, `.ctl` + binary `.ctx` (real hex offsets for `Picture`, `Icon`, `List`, and multiline strings), `.bas`, `.cls`, curated `modWin32Api.bas` Win32 declarations, canonical ActiveX `Object=` versions, PE `VersionInfo`, and a 32-bit `.res` resource file. |
+| **Evidence & Provenance System** | Deterministic provenance rules separating `EXACT` binary facts from `RECONSTRUCTED`, `INFERRED`, `APPROXIMATE`, and `UNRESOLVED` artifacts, with inline analyst review (`VERIFIED` / `DISPUTED`), JSON/CSV export, and offline HTML/Markdown reports. |
+| **Safe P-Code Tracing Simulator** | Pure-TypeScript internal P-Code VM with Step Into/Over, Continue, Breakpoints, Evaluation/FPU Stack, Locals/Args, Call Stack, step limits, explicit runtime stubs, and explicit `UNSUPPORTED` opcode reporting. |
+| **Persistent Analysis Database** | Synchronous binary SHA-256 verification, IndexedDB auto-save/auto-restore, and gzip-compressed `.vblens` project snapshots with versioned schema migrations. |
+| **Project Intelligence Graph** | Project-wide typed relationship graph (`OWNS`, `CALLS`, `IMPORTS`, `HANDLES_EVENT`, `USES_CONTROL`, `DEPENDS_ON`, `ACCESSES_RESOURCE`) with safe zero-static-caller unreachable candidate detection. |
+| **Unified Resource Explorer** | Combines PE `.rsrc` (`ICON`, `BITMAP`, `MANIFEST`, `VERSION`, `RCDATA`) and Form `.frx`/`.ctx` pictures with bounds validation, DIB/ICO preview wrapping, hex/text inspection, and individual export. |
+| **Semantic Binary & Procedure Diff** | Address-independent comparison across PE sections, procedures, events, controls, dependencies, resources, and strings, with Diff JSON export. |
+| **Automated Semantic Benchmark** | Ground-truth harness (`npm run benchmark`) verifying control flow, expressions, type recovery, P-Code 0.7.2 encoding, `.frx` reconstruction, API/OCX resolution, and evidence integrity. |
 
 ---
 
@@ -55,6 +111,29 @@ flowchart LR
   DB --> UI
   EV --> MCP["MCP Server — 37 Provenance-Aware Tools (mcp/)"]
 ```
+
+---
+
+## MCP Server (37 Tools)
+
+VBLens includes an embedded [Model Context Protocol](https://modelcontextprotocol.io) server (`npm run mcp` or `dist-mcp/vblens-mcp.mjs`) allowing AI agents to inspect the same binary alongside your desktop window.
+
+<div align="center">
+<img src="docs/agent.png" alt="AI agent working alongside VBLens via MCP" width="100%">
+</div>
+
+<br>
+
+| Category | Tools |
+|---|---|
+| **File & Overview** | `vb_open_file`, `vb_list_files`, `vb_close_file`, `vb_get_overview`, `vb_list_objects`, `vb_list_procedures` |
+| **Code & Disassembly** | `vb_decompile`, `vb_decompile_object`, `vb_disassemble`, `vb_get_cfg`, `vb_get_procedure_info`, `vb_get_xrefs`, `vb_resolve_address`, `vb_read_bytes` |
+| **Search & Metadata** | `vb_list_strings`, `vb_list_imports`, `vb_list_api_declares`, `vb_get_form`, `vb_search`, `vb_search_code` |
+| **Annotations & Export** | `vb_rename`, `vb_set_comment`, `vb_load_type_library`, `vb_export_project` |
+| **Evidence & Reports** | `vb_get_evidence`, `vb_get_review_items`, `vb_get_analysis_report` |
+| **P-Code Simulation** | `vb_trace_pcode`, `vb_get_execution_state` |
+| **Intelligence & Diff** | `vb_get_project_graph`, `vb_get_dependencies`, `vb_get_resources`, `vb_compare_binaries` |
+| **Live App Sync** | `vb_app_status`, `vb_open_app`, `vb_get_user_view`, `vb_show_in_app` |
 
 ---
 
@@ -87,23 +166,6 @@ npm run typecheck    # Strict TypeScript check
 npm run test:unit    # Core unit tests (native, IR, types, P-Code 0.7.2, .frx, evidence, VM, persistence, graph, diff)
 npm run benchmark    # Reproducible ground-truth semantic benchmark
 ```
-
----
-
-## MCP Server (37 Tools)
-
-VBLens ships an embedded [Model Context Protocol](https://modelcontextprotocol.io) server (`npm run mcp` or `dist-mcp/vblens-mcp.mjs`) so AI coding and reverse-engineering agents can inspect binaries alongside the desktop workspace.
-
-| Category | Tools |
-|---|---|
-| **File & Overview** | `vb_open_file`, `vb_list_files`, `vb_close_file`, `vb_get_overview`, `vb_list_objects`, `vb_list_procedures` |
-| **Code & Disassembly** | `vb_decompile`, `vb_decompile_object`, `vb_disassemble`, `vb_get_cfg`, `vb_get_procedure_info`, `vb_get_xrefs`, `vb_resolve_address`, `vb_read_bytes` |
-| **Search & Metadata** | `vb_list_strings`, `vb_list_imports`, `vb_list_api_declares`, `vb_get_form`, `vb_search`, `vb_search_code` |
-| **Annotations & Export** | `vb_rename`, `vb_set_comment`, `vb_load_type_library`, `vb_export_project` |
-| **Evidence & Reports** | `vb_get_evidence`, `vb_get_review_items`, `vb_get_analysis_report` |
-| **P-Code Simulation** | `vb_trace_pcode`, `vb_get_execution_state` |
-| **Intelligence & Diff** | `vb_get_project_graph`, `vb_get_dependencies`, `vb_get_resources`, `vb_compare_binaries` |
-| **Live App Sync** | `vb_app_status`, `vb_open_app`, `vb_get_user_view`, `vb_show_in_app` |
 
 ---
 
