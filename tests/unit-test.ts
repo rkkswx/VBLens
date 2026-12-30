@@ -10,6 +10,8 @@ import { buildFrmWithFrx, formatDeclareStatement, generateWin32ApiModule, resolv
 import { exportEvidenceCsv, exportEvidenceJson } from '../src/core/evidence/export';
 import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/core/evidence/model';
 import { runSemanticBenchmark } from '../src/core/benchmark/runner';
+import { PCodeSimulator } from '../src/core/tracing/simulator';
+import type { PCodeProc } from '../src/core/pcode/pcode';
 import type { FormControl } from '../src/core/vb/forms';
 import type { VBObject, VBProject } from '../src/core/vb/structures';
 
@@ -165,6 +167,45 @@ ok('evidence provenance rules, CSV/JSON export, and semantic benchmark pass', ()
   const bench = runSemanticBenchmark();
   assert.equal(bench.metrics.failedCount, 0);
   assert.ok(bench.metrics.exactCount >= 9);
+});
+
+ok('P-Code simulator executes arithmetic, branches, stubs, breakpoints, and flags unsupported opcodes', () => {
+  const proc: PCodeProc = {
+    va: 0x00401000, size: 32, rtmi: 0x00401020, name: 'TestSub', fullName: 'Mod1.TestSub',
+    kind: 'proc', obj: 0, argBytes: 0, frameSize: 16, constPool: 0, rows: [],
+    insns: [
+      { va: 0x00401000, off: 0, len: 3, mn: 'LitI2', cat: 'load_lit', pops: 0, pushes: 1, lead: -1, ops: [{ k: '2', v: 10, text: '10' }] },
+      { va: 0x00401003, off: 3, len: 3, mn: 'LitI2', cat: 'load_lit', pops: 0, pushes: 1, lead: -1, ops: [{ k: '2', v: 32, text: '32' }] },
+      { va: 0x00401006, off: 6, len: 1, mn: 'AddI2', cat: 'arith', pops: 2, pushes: 1, lead: -1, ops: [] },
+      { va: 0x00401007, off: 7, len: 3, mn: 'FStI2', cat: 'store_frame', pops: 1, pushes: 0, lead: -1, ops: [{ k: 'a', v: -4, text: 'var_4' }] },
+      { va: 0x0040100a, off: 10, len: 3, mn: 'LitStr', cat: 'load_lit', pops: 0, pushes: 1, lead: -1, ops: [{ k: 's', v: 0, text: '"vb6"' }] },
+      { va: 0x0040100d, off: 13, len: 5, mn: 'ImpAdCallI4', cat: 'call', pops: -1, pushes: 1, lead: -1, ops: [{ k: 'x', v: 0, v2: 4, text: 'rtcUpperCaseBstr, 4' }] },
+      { va: 0x00401012, off: 18, len: 3, mn: 'FStStr', cat: 'store_frame', pops: 1, pushes: 0, lead: -1, ops: [{ k: 'a', v: -8, text: 'var_8' }] },
+      { va: 0x00401015, off: 21, len: 5, mn: 'ImpAdCallI4', cat: 'call', pops: -1, pushes: 1, lead: -1, ops: [{ k: 'x', v: 1, v2: 0, text: 'CustomExternalApi, 0' }] },
+      { va: 0x0040101a, off: 26, len: 3, mn: 'FStI4', cat: 'store_frame', pops: 1, pushes: 0, lead: -1, ops: [{ k: 'a', v: -12, text: 'var_C' }] },
+      { va: 0x0040101d, off: 29, len: 1, mn: 'ExitProc', cat: 'return', pops: 0, pushes: 0, lead: -1, ops: [] },
+    ],
+  };
+  const map = new Map([[proc.va, proc]]);
+  const sim = new PCodeSimulator(map, proc.va, { breakpoints: [0x0040100a] });
+  const stBp = sim.continueRun();
+  assert.equal(stBp.status, 'BREAKPOINT');
+  assert.equal(stBp.locals['var_4']?.value, 42);
+  const stEnd = sim.continueRun();
+  assert.equal(stEnd.status, 'FINISHED');
+  assert.equal(stEnd.locals['var_8']?.value, 'VB6'); // handled UCase stub
+  assert.equal(stEnd.locals['var_C']?.kind, 'symbolic'); // unstubbed external call stays symbolic
+
+  // Unsupported opcode must report UNSUPPORTED explicitly
+  const unsupProc: PCodeProc = {
+    ...proc, va: 0x00402000, insns: [
+      { va: 0x00402000, off: 0, len: 1, mn: 'FutureUnknownOp', cat: '', pops: 0, pushes: 0, lead: -1, ops: [] },
+    ],
+  };
+  const sim2 = new PCodeSimulator(new Map([[unsupProc.va, unsupProc]]), unsupProc.va);
+  const stUnsup = sim2.stepInto();
+  assert.equal(stUnsup.status, 'UNSUPPORTED');
+  assert.deepEqual(stUnsup.unsupportedOpcodes, ['FutureUnknownOp']);
 });
 
 console.log(`\n${n} checks passed`);

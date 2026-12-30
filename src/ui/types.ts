@@ -1,12 +1,14 @@
 import type { Session } from '../core/session';
 export type { TreeNode, CodeDoc, CodeLine, DisasmRow, GraphData, FormView, FormControlView } from '../core/session';
 export type { ConfidenceLevel, EvidenceItem, EvidenceSummary, ReconstructionStatus, ValidationStatus } from '../core/evidence/model';
+export type { ExecutionState, TraceEntry } from '../core/tracing/simulator';
+export type { SimValue } from '../core/tracing/stubs';
 export type Overview = ReturnType<Session['overview']>;
 export type FuncInfo = NonNullable<ReturnType<Session['funcInfo']>>;
 export type SearchResult = ReturnType<Session['search']>[number];
 export type Tok = import('../core/x86/format').Tok;
 
-export type TabKind = 'proc' | 'object' | 'form' | 'overview' | 'strings' | 'imports' | 'declares' | 'components' | 'evidence' | 'hex' | 'grep';
+export type TabKind = 'proc' | 'object' | 'form' | 'overview' | 'strings' | 'imports' | 'declares' | 'components' | 'evidence' | 'tracer' | 'hex' | 'grep';
 export type ProcView = 'code' | 'asm' | 'graph' | 'split';
 export interface Tab {
   id: string;

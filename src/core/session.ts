@@ -17,6 +17,7 @@ import { loadTypeLibFromFile } from './typelib/msft';
 import { registerTypeLib } from './data/vbclasses';
 import { probeString } from './analysis/analysis';
 import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
+import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
 
 export interface TreeNode {
   id: string;
@@ -87,6 +88,7 @@ export class Session {
   comments = new Map<number, string>();
   evidenceReviews = new Map<string, EvidenceReview>();
   pcode = new Map<number, PCodeProc>(); // p-code procedures by VA
+  pcodeSim?: PCodeSimulator;
   fileHash: string;
 
   constructor(bytes: Uint8Array, name: string, progress?: ProgressFn) {
@@ -230,6 +232,7 @@ export class Session {
     out.push({ id: 'strings', label: 'Strings', kind: 'strings', badge: String(this.an.strings.size) });
     out.push({ id: 'imports', label: 'Imports', kind: 'imports', badge: String(this.img.imports.length) });
     out.push({ id: 'evidence', label: 'Evidence', kind: 'evidence' });
+    if (this.pcode.size > 0) out.push({ id: 'tracer', label: 'P-Code Tracer', kind: 'tracer', badge: String(this.pcode.size) });
     out.push({ id: 'hex', label: 'Hex view', kind: 'hex' });
     return out;
   }
@@ -648,6 +651,44 @@ export class Session {
     }
     this.decompCache.clear();
     return { name: tl.name, classes: classes.length, types: tl.types.length };
+  }
+
+  // --- P-Code tracing simulator (safe internal interpreter) ------------------------------
+  pcodeProcsList() {
+    return [...this.pcode.values()].map(p => ({ va: p.va, name: p.name, fullName: p.fullName, size: p.size, insns: p.insns.length }));
+  }
+
+  pcodeProcInsns(va: number) {
+    const p = this.pcode.get(va);
+    if (!p) return [];
+    return p.insns.map(i => ({ va: i.va, off: i.off, mn: i.mn, ops: i.ops.map(o => o.text).join(', ') }));
+  }
+
+  traceStart(va: number, opts?: SimulatorOptions): ExecutionState {
+    this.pcodeSim = new PCodeSimulator(this.pcode, va, opts);
+    return this.pcodeSim.getState();
+  }
+
+  traceStep(mode: 'into' | 'over' | 'continue' | 'reset'): ExecutionState {
+    if (!this.pcodeSim) throw new Error('No P-Code trace session active');
+    if (mode === 'into') return this.pcodeSim.stepInto();
+    if (mode === 'over') return this.pcodeSim.stepOver();
+    if (mode === 'continue') return this.pcodeSim.continueRun();
+    return this.pcodeSim.reset();
+  }
+
+  traceBreakpoint(va: number): ExecutionState {
+    if (!this.pcodeSim) throw new Error('No P-Code trace session active');
+    return this.pcodeSim.toggleBreakpoint(va);
+  }
+
+  traceState(): ExecutionState | null {
+    return this.pcodeSim ? this.pcodeSim.getState() : null;
+  }
+
+  traceExport(): string {
+    if (!this.pcodeSim) throw new Error('No P-Code trace session active');
+    return this.pcodeSim.exportTraceJson();
   }
 
   // --- evidence ---------------------------------------------------------------------------

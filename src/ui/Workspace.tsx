@@ -13,6 +13,7 @@ import { OverviewView } from './views/Overview';
 import { DataTable, GrepView, GrepHit, hex8 } from './views/Tables';
 import { FormDesigner, findControl } from './views/FormDesigner';
 import { EvidenceView } from './views/EvidenceView';
+import { PCodeTracerView } from './views/PCodeTracerView';
 import { ProcInspector, ControlInspector, FileInspector } from './Inspector';
 import { copyText, store, vbIdentifierError } from './util';
 import { Palette, Prompt, XrefsDialog, XrefItem, ContextMenu, MenuItem, Peek, PeekData, Toast, Command } from './Overlays';
@@ -27,7 +28,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -468,6 +469,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'imp', label: 'Show imports', run: () => openSingle('imports') },
     { id: 'dec', label: 'Show API declares', run: () => openSingle('declares') },
     { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
+    { id: 'trc', label: 'Open P-Code tracer simulator', run: () => openSingle('tracer') },
     { id: 'ref', label: 'Show references (components)', run: () => openSingle('components') },
     { id: 'hex', label: 'Show hex view', run: () => openSingle('hex') },
     { id: 'tlb', label: 'Load type library (.ocx / .tlb / .dll) to name ActiveX members…', run: () => tlbInput.current?.click() },
@@ -744,6 +746,7 @@ function TabBody(p: BodyProps) {
     case 'declares': return <DeclaresBody {...p} />;
     case 'components': return <ComponentsBody {...p} />;
     case 'evidence': return <EvidenceBody {...p} />;
+    case 'tracer': return <div className="view"><PCodeTracerView fileName={p.ov.fileName} say={p.say} /></div>;
     case 'hex': return <HexBody {...p} />;
     case 'grep': return <GrepBody {...p} />;
     default: return <div className="view" />;
