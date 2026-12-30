@@ -324,19 +324,26 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
       });
       const n = run.length, k = cands.length;
       const cap = cands.map(m => Math.max(1, m.methodCount));
+      // Precompute direct call edges between adjacent functions in `run` (intra-module cohesion)
+      const adjCall = new Array<boolean>(n).fill(false);
+      for (let x = 1; x < n; x++) {
+        const a = run[x - 1].va, b = run[x].va;
+        const aToB = (an.xrefs.get(b) ?? []).some(r => r.func === a);
+        const bToA = (an.xrefs.get(a) ?? []).some(r => r.func === b);
+        adjCall[x] = aToB || bToA;
+      }
       const gain = (x: number, m: number) => {
         const h = scores[x];
         const own = h.get(cands[m].index) ?? 0;
-        // Sub Main strongly prefers a module named *Main* (e.g. mAVMain, modMain)
-        const mainBonus = run[x].kind === 'main' && /main/i.test(cands[m].name) ? 10 : 0;
-        return Math.min(own, 8) + mainBonus;
+        return Math.min(own, 8);
       };
-      // Penalize skipping modules that declare methods so modules with few own globals
-      // (like mAVMain, mAVWindows, mAVFile) are not starved to 0 functions when enough functions exist.
+      // Purely structural skip penalty: only penalize skipping modules that declare methods AND
+      // carry module state (public/static data). Declare-only/Const-only modules (no data) have 0 penalty.
+      const hasModuleState = cands.map(m => m.methodCount > 0 && (!!m.modulePublicVA || !!m.moduleStaticVA));
       const skipPenalty = (fromM: number, toM: number) => {
         let p = 0;
         for (let u = fromM + 1; u < toM; u++) {
-          if (cands[u].methodCount > 0) p += 2.5;
+          if (hasModuleState[u]) p += 1.5;
         }
         return p;
       };
@@ -352,9 +359,10 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
       hist.push(prev);
       for (let x = 1; x < n; x++) {
         const curr: Cell[][] = cands.map((_, m) => new Array(cap[m] + 2).fill(NEG) as Cell[]);
+        const cohesion = adjCall[x] ? 0.5 : 0;
         for (let m = 0; m < k; m++) {
           const g = gain(x, m);
-          // start new module m from any earlier module pm < m (applying skip penalty for skipped modules)
+          // start new module m from any earlier module pm < m (applying structural skip penalty)
           let bestStart: Cell = NEG;
           for (let pm = 0; pm < m; pm++) {
             const pen = skipPenalty(pm, m);
@@ -366,18 +374,18 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
             }
           }
           if (bestStart.v > -Infinity) curr[m][1] = bestStart;
-          // continue module m
+          // continue module m (small cohesion bonus when adjacent functions call each other)
           for (let c = 1; c <= cap[m]; c++) {
             const pv = prev[m][c];
             if (pv.v === -Infinity) continue;
             const over = c + 1 > cap[m];
             const nc = Math.min(c + 1, cap[m] + 1);
-            const v = pv.v + g - (over ? 6 : 0);
+            const v = pv.v + g + cohesion - (over ? 6 : 0);
             if (v > curr[m][nc].v) curr[m][nc] = { v, pm: m, pc: c };
           }
           const over2 = prev[m][cap[m] + 1];
           if (over2.v > -Infinity) {
-            const v = over2.v + g - 6;
+            const v = over2.v + g + cohesion - 6;
             if (v > curr[m][cap[m] + 1].v) curr[m][cap[m] + 1] = { v, pm: m, pc: cap[m] + 1 };
           }
         }
