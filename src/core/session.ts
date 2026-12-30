@@ -16,7 +16,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { loadTypeLibFromFile } from './typelib/msft';
 import { registerTypeLib } from './data/vbclasses';
 import { probeString } from './analysis/analysis';
-import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
+import { decompilePCodeProc, pcodeProcs, resolvePCodeStub, PCodeProc } from './pcode/pcode';
 import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
 import { NativeSymbolicTracer, type NativeInsnRow, type NativeSymState, type NativeTracerOptions } from './tracing/nativeSymbolic';
 import { buildProjectGraph, type ProjectGraph } from './graph/projectGraph';
@@ -104,6 +104,7 @@ export class Session {
   userRenames = new Map<number, string>();
   evidenceReviews = new Map<string, EvidenceReview>();
   pcode = new Map<number, PCodeProc>(); // p-code procedures by VA
+  pcodeStubToVA = new Map<number, number>(); // P-Code trampoline stub VA -> procedure body VA
   pcodeSim?: PCodeSimulator;
   nativeSym?: NativeSymbolicTracer;
   fileHash: string;
@@ -146,10 +147,22 @@ export class Session {
           if (!str) continue;
           const ex = this.an.strings.get(a);
           if (ex) ex.refs++; else this.an.strings.set(a, { va: a, text: str.text, kind: str.kind, refs: 1 });
-        } else if (!this.an.declareStubs.has(a) && !this.img.importsByIat.has(a)) continue;
-        const xs = this.an.xrefs.get(a) ?? [];
-        xs.push({ from: i.va, kind: o.k === 's' ? 'str' : 'call', func: p.va });
-        this.an.xrefs.set(a, xs);
+          const xs = this.an.xrefs.get(a) ?? [];
+          xs.push({ from: i.va, kind: 'str', func: p.va });
+          this.an.xrefs.set(a, xs);
+        } else {
+          const resolved = resolvePCodeStub(this.img, a, this.project);
+          if (resolved && this.pcode.has(resolved.bodyVA)) {
+            this.pcodeStubToVA.set(a, resolved.bodyVA);
+            const xs = this.an.xrefs.get(resolved.bodyVA) ?? [];
+            xs.push({ from: i.va, kind: 'call', func: p.va });
+            this.an.xrefs.set(resolved.bodyVA, xs);
+          } else if (this.an.declareStubs.has(a) || this.img.importsByIat.has(a)) {
+            const xs = this.an.xrefs.get(a) ?? [];
+            xs.push({ from: i.va, kind: 'call', func: p.va });
+            this.an.xrefs.set(a, xs);
+          }
+        }
       }
     }
     this.fileHash = quickHash(bytes);
@@ -579,6 +592,10 @@ export class Session {
   // --- navigation / search ------------------------------------------------------------
   resolve(va: number): { kind: 'func' | 'string' | 'global' | 'import' | 'code' | 'data' | 'none'; va: number; func?: number; name?: string } {
     if (this.an.funcByVA.has(va)) return { kind: 'func', va, func: va, name: this.an.funcByVA.get(va)!.fullName };
+    const stubTarget = this.pcodeStubToVA.get(va) ?? (this.project.isPCode ? resolvePCodeStub(this.img, va, this.project)?.bodyVA : undefined);
+    if (stubTarget !== undefined && this.an.funcByVA.has(stubTarget)) {
+      return { kind: 'func', va: stubTarget, func: stubTarget, name: this.an.funcByVA.get(stubTarget)!.fullName };
+    }
     const f = funcContaining(this.an, va);
     if (f) return { kind: 'code', va, func: f.va, name: f.fullName };
     if (this.an.strings.has(va)) return { kind: 'string', va, name: this.an.strings.get(va)!.text };

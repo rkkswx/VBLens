@@ -59,6 +59,17 @@ function rtmiFromEntry(img: Image, p: number): number {
   return 0;
 }
 
+/** Resolve a P-Code trampoline stub (e.g. `mov edx, RTMI; mov ecx, ProcCallEngine; jmp ecx`) to its P-Code body VA. */
+export function resolvePCodeStub(img: Image, stubVA: number, project?: VBProject): { rtmi: number; bodyVA: number } | undefined {
+  if (project) objectInfos = new Set(project.objects.map(o => o.infoVA).filter(v => !!v));
+  const rtmi = rtmiFromEntry(img, stubVA);
+  if (!rtmi) return undefined;
+  const size = img.u16(rtmi + 8);
+  const bodyVA = rtmi - size;
+  if (!size || !img.isMapped(bodyVA)) return undefined;
+  return { rtmi, bodyVA };
+}
+
 export function pcodeProcs(img: Image, project: VBProject): PCodeProc[] {
   objectInfos = new Set(project.objects.map(o => o.infoVA).filter(v => !!v));
   const byRtmi = new Map<number, PCodeProc>();
@@ -95,7 +106,7 @@ export function pcodeProcs(img: Image, project: VBProject): PCodeProc[] {
     if (r) add(r, 'Main', -1, 'main');
   }
   const procs = [...byRtmi.values()];
-  for (const p of procs) disassemble(img, project, p);
+  for (const p of procs) disassemble(img, project, p, byRtmi);
   return procs.sort((a, b) => a.va - b.va);
 }
 
@@ -109,7 +120,7 @@ function constString(img: Image, cp: number, idx: number): string | undefined {
   return w && /^[\x20-\x7e\u0080-￿]*$/.test(w) ? w : undefined;
 }
 
-function disassemble(img: Image, project: VBProject, p: PCodeProc) {
+function disassemble(img: Image, project: VBProject, p: PCodeProc, byRtmi?: Map<number, PCodeProc>) {
   const bytes = img.slice(p.va, p.size);
   let pos = 0;
   const targets = new Set<number>();
@@ -136,9 +147,26 @@ function disassemble(img: Image, project: VBProject, p: PCodeProc) {
           case 'a': { const v = i16(); ops.push({ k: 'a', v, text: frameName(v) }); pos += 2; break; }
           case 's': { const v = u16(); const s = constString(img, p.constPool, v); ops.push({ k: 's', v, text: s !== undefined ? JSON.stringify(s) : `cp[${v}]` }); pos += 2; break; }
           case 'l': { const v = u16(); targets.add(v); ops.push({ k: 'l', v, text: `loc_${hex(p.va + v)}`, target: p.va + v }); pos += 2; break; }
-          case 'c': { const v = u16(); ops.push({ k: 'c', v, text: constRef(img, project, p.constPool, v) }); pos += 2; break; }
+          case 'c': {
+            const v = u16();
+            const rawVA = p.constPool ? img.u32(p.constPool + v * 4) : 0;
+            const rt = rawVA && byRtmi ? rtmiFromEntry(img, rawVA) : 0;
+            const tgt = rt ? byRtmi?.get(rt) : undefined;
+            ops.push({ k: 'c', v, text: tgt ? tgt.fullName : constRef(img, project, p.constPool, v), target: tgt?.va });
+            pos += 2;
+            break;
+          }
           case 'v': { const a = u16(); const b = bytes[pos + 2] | (bytes[pos + 3] << 8); ops.push({ k: 'v', v: a, v2: b, text: `[vtbl+0x${a.toString(16)}], ${b}` }); pos += 4; break; }
-          case 'x': { const a = u16(); const b = bytes[pos + 2] | (bytes[pos + 3] << 8); ops.push({ k: 'x', v: a, v2: b, text: `${constRef(img, project, p.constPool, a)}, ${b}` }); pos += 4; break; }
+          case 'x': {
+            const a = u16();
+            const b = bytes[pos + 2] | (bytes[pos + 3] << 8);
+            const rawVA = p.constPool ? img.u32(p.constPool + a * 4) : 0;
+            const rt = rawVA && byRtmi ? rtmiFromEntry(img, rawVA) : 0;
+            const tgt = rt ? byRtmi?.get(rt) : undefined;
+            ops.push({ k: 'x', v: a, v2: b, text: `${tgt ? tgt.fullName : constRef(img, project, p.constPool, a)}, ${b}`, target: tgt?.va });
+            pos += 4;
+            break;
+          }
           case 'F': {
             while (pos + 2 <= end) { const v = i16(); ops.push({ k: 'a', v, text: frameName(v) }); pos += 2; }
             break;
@@ -187,7 +215,7 @@ function disassemble(img: Image, project: VBProject, p: PCodeProc) {
       if (o.k === 'l') toks.push({ k: 'addr', t: o.text, a: o.target });
       else if (o.k === 's' && o.text.startsWith('"')) toks.push({ k: 'str', t: o.text });
       else if (o.k === 'a') toks.push({ k: 'reg', t: o.text });
-      else if (o.k === 'c' || o.k === 'x') toks.push({ k: 'sym', t: o.text });
+      else if (o.k === 'c' || o.k === 'x') toks.push({ k: 'sym', t: o.text, a: o.target });
       else toks.push({ k: 'num', t: o.text });
     });
     p.rows.push({ va: i.va, bytes: [...raw].map(x => x.toString(16).padStart(2, '0')).join(' '), toks, blockStart: targets.has(i.off) || i.off === 0, label: targets.has(i.off) ? `loc_${hex(i.va)}` : undefined });
@@ -371,8 +399,20 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
         const x = i.ops.find(o => o.k === 'x' || o.k === 'c');
         const bytes = x?.v2 ?? i.ops.find(o => o.k === '2')?.v ?? 0;
         const args = popSlots(Math.floor(bytes / 4)).map(deAddr);
-        const name = vbRuntimeName((x?.text ?? 'Import').split(',')[0]).replace(/^cp\[\d+\]=/, 'sub_');
-        const call: E = { k: 'call', f: name, args };
+        const stubVA = p.constPool && x ? img.u32(p.constPool + x.v * 4) : 0;
+        const resolved = stubVA ? resolvePCodeStub(img, stubVA, project) : undefined;
+        const targetVA = resolved?.bodyVA ?? x?.target;
+        let name: string;
+        if (targetVA !== undefined) {
+          const fn = an.funcByVA.get(targetVA);
+          const pc = procs?.get(targetVA);
+          if (fn) name = fn.obj === p.obj ? fn.name : fn.fullName;
+          else if (pc) name = pc.obj === p.obj ? pc.name : pc.fullName;
+          else name = `sub_${hex(targetVA)}`;
+        } else {
+          name = vbRuntimeName((x?.text ?? 'Import').split(',')[0]).replace(/^cp\[\d+\]=/, 'sub_');
+        }
+        const call: E = { k: 'call', f: name, args, target: targetVA };
         if (/Hresult|NonVirt/.test(mn) || /FPR/.test(mn)) stmt(callStmt(call), i.va);
         else push(call);
         continue;
