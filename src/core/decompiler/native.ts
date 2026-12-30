@@ -423,6 +423,8 @@ export class NativeDecompiler {
 
   private emit(st: Stmt) { st as AssignStmt; (st as { idx?: number }).idx = this.stmts.length; this.stmts.push(st); this.cur.push(st); }
   cur: Stmt[] = [];
+  private entryInvariants: Record<string, E> = {};
+  private pinnedSnaps = new Set<AssignStmt>();
 
   /** Store a value at an address; emits an assignment for variables. Returns the stored value reference. */
   store(addr: E, value: E, st: State, va: number, opts: { set?: boolean; sz?: number; silent?: boolean; vt?: string } = {}): E {
@@ -437,6 +439,29 @@ export class NativeDecompiler {
       if (uv.k === 'sp') { st.slots.set(o, value); return value; }
       if (this.inPrologue && uv.k === 'c' && uv.v === 0) { st.slots.set(o, ZERO_INIT); return value; } // zero-initialisation
       const dst = this.slotE(o);
+      // If any live register aliases the previous value of this local variable (even inherited across blocks),
+      // snapshot it before overwriting the slot so later uses of that register do not read the overwritten value.
+      const prevSlot = st.slots.get(o);
+      if (dst.k === 'v') {
+        const aliasedRegs: string[] = [];
+        for (const r of Object.keys(st.regs)) {
+          const rv = st.regs[r];
+          if (!rv || rv === value) continue;
+          const matchesPrev =
+            (prevSlot && prevSlot !== ZERO_INIT && rv === prevSlot) ||
+            (rv.k === 'v' && rv.n === dst.n) ||
+            (rv.k === 'ref' && (rv.def as AssignStmt).dst.k === 'v' && ((rv.def as AssignStmt).dst as { n: string }).n === dst.n);
+          if (matchesPrev) aliasedRegs.push(r);
+        }
+        if (aliasedRegs.length) {
+          const snapSrc = prevSlot && prevSlot !== ZERO_INIT ? prevSlot : dst;
+          const snap: AssignStmt = { k: 'assign', va, dst: V('__snap'), src: snapSrc, temp: true };
+          this.pinnedSnaps.add(snap);
+          this.emit(snap);
+          const snapRef: E = { k: 'ref', def: snap };
+          for (const r of aliasedRegs) st.regs[r] = snapRef;
+        }
+      }
       const s: AssignStmt = { k: 'assign', va, dst, src: value, set: opts.set, vt: opts.vt };
       this.emit(s);
       const ref: E = { k: 'ref', def: s };
@@ -1268,6 +1293,18 @@ export class NativeDecompiler {
         this.cur = [];
         this.inPrologue = start === this.f.va;
         this.execBlock(b, st);
+        if (start === this.f.va) {
+          // Capture callee-saved prolog invariants (Me pointer & cached @import pointers like __vbaObjSet)
+          // so jump-table targets and On Error handler blocks without direct CFG predecessors inherit them.
+          for (const r of ['ebx', 'esi', 'edi']) {
+            const p = st.regs[r] ? this.propagatable(st.regs[r]!) : undefined;
+            if (!p) continue;
+            const u = unref(p);
+            if ((u.k === 'raw' && u.t.startsWith('@import:')) || (u.k === 'v' && u.n === 'Me')) {
+              this.entryInvariants[r] = p;
+            }
+          }
+        }
         // terminator
         const last = b.insns[b.insns.length - 1];
         const succ = this.succ.get(start) ?? [];
@@ -1361,8 +1398,15 @@ export class NativeDecompiler {
     regVarNeeded: Map<number, Set<string>>): Record<string, E | undefined> {
     const preds = this.predsOf(b);
     const out: Record<string, E | undefined> = {};
-    if (!preds.length) return out;
     const live = liveIn.get(b) ?? new Set<string>();
+    if (!preds.length) {
+      if (b !== this.f.va) {
+        for (const r of ['ebx', 'esi', 'edi']) {
+          if (this.entryInvariants[r] && live.has(r)) out[r] = this.entryInvariants[r];
+        }
+      }
+      return out;
+    }
     for (const r of ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi']) {
       const vals = preds.map(p => exits.get(p)?.[r]);
       const props = vals.map(v => (v ? this.propagatable(v) : undefined));
@@ -1378,8 +1422,11 @@ export class NativeDecompiler {
       }
       if (props.every(x => x !== undefined) && props.every(x => printE(x!) === printE(props[0]!))) { out[r] = props[0]; continue; }
       const known = props.filter(x => x !== undefined) as E[];
-      // import pointers cached in registers: the compiler guarantees the value on every path that calls it
-      if (known.length && known.every(x => { const u = unref(x); return u.k === 'raw' && u.t.startsWith('@import:') && printE(x) === printE(known[0]); })) { out[r] = known[0]; continue; }
+      // import pointers and Me cached in registers: the compiler guarantees the value on every path that calls it
+      if (known.length && known.every(x => {
+        const u = unref(x);
+        return ((u.k === 'raw' && u.t.startsWith('@import:')) || (u.k === 'v' && u.n === 'Me')) && printE(x) === printE(known[0]);
+      })) { out[r] = known[0]; continue; }
       // stable values survive even when unknown on a back edge (pass 1)
       if (!final && known.length && known.every(x => printE(x) === printE(known[0])) && vals.some(v => v === undefined)) {
         const u = unref(known[0]);
@@ -1531,6 +1578,12 @@ export class NativeDecompiler {
       if (s.k !== 'assign') continue;
       if (this.consumed.has(s)) { s.inline = true; continue; }
       const u = direct.get(s) ?? [];
+      if (this.pinnedSnaps.has(s)) {
+        if (u.length === 0) { s.inline = true; continue; }
+        s.dst = V(`tmp${++this.tmpCounter}`);
+        s.temp = false;
+        continue;
+      }
       const isTempSlot = s.dst.k === 'v' && !!s.dst.slot && this.freedSlots.has(Number(s.dst.slot.slice(5)));
       if (u.length === 1 && (s.temp || (isLocal(s.dst) && (isTempSlot || !byName.get((s.dst as { n: string }).n))))) {
         s.inline = true;
