@@ -184,7 +184,7 @@ VBLens embeds a [Model Context Protocol](https://modelcontextprotocol.io) server
 
 ### Run Locally (Web Workstation)
 ```bash
-git clone -b feat/vb6-project-reconstructor https://github.com/rkkswx/VBLens.git
+git clone -b workstation https://github.com/rkkswx/VBLens.git
 cd VBLens
 npm install
 npm run dev
