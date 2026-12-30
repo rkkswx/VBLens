@@ -140,6 +140,7 @@ export function FileInspector({ ov }: { ov: Overview }) {
           <span className="k">Name</span><span className="v">{ov.fileName}</span>
           <span className="k">Size</span><span className="v">{ov.fileSize.toLocaleString()} bytes</span>
           <span className="k">Hash</span><span className="v">{ov.hash}</span>
+          {ov.sha256 && <><span className="k">SHA-256</span><span className="v" title={ov.sha256}>{ov.sha256.slice(0, 16)}…</span></>}
           <span className="k">Project</span><span className="v">{ov.projectName}</span>
           <span className="k">Compiled to</span><span className="v">{ov.compile}</span>
         </div>

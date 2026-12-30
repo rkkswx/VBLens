@@ -18,6 +18,15 @@ import { registerTypeLib } from './data/vbclasses';
 import { probeString } from './analysis/analysis';
 import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
 import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
+import {
+  SNAPSHOT_SCHEMA_VERSION,
+  decodeSnapshot,
+  encodeSnapshot,
+  migrateSnapshot,
+  sha256Hex,
+  verifyBinaryMatch,
+  type AnalysisProjectSnapshot,
+} from './database/schema';
 
 export interface TreeNode {
   id: string;
@@ -86,10 +95,12 @@ export class Session {
   forms = new Map<number, ParsedForm>();
   decompCache = new Map<number, DecompileResult>();
   comments = new Map<number, string>();
+  userRenames = new Map<number, string>();
   evidenceReviews = new Map<string, EvidenceReview>();
   pcode = new Map<number, PCodeProc>(); // p-code procedures by VA
   pcodeSim?: PCodeSimulator;
   fileHash: string;
+  sha256: string;
 
   constructor(bytes: Uint8Array, name: string, progress?: ProgressFn) {
     this.name = name;
@@ -135,6 +146,7 @@ export class Session {
       }
     }
     this.fileHash = quickHash(bytes);
+    this.sha256 = sha256Hex(bytes);
     progress?.('Ready', 1);
   }
 
@@ -160,6 +172,7 @@ export class Session {
       fileName: this.name,
       fileSize: this.img.bytes.length,
       hash: this.fileHash,
+      sha256: this.sha256,
       projectName: p.projectName,
       exeName: p.projectExeName,
       description: p.projectDescription,
@@ -620,6 +633,7 @@ export class Session {
       f.fullName = f.obj >= 0 ? `${this.project.objects[f.obj].name}.${name}` : name;
     } else if (this.an.globals.has(va)) this.an.globals.set(va, name);
     else this.an.labels.set(va, name);
+    this.userRenames.set(va, name);
     this.decompCache.clear();
     return true;
   }
@@ -699,6 +713,7 @@ export class Session {
       analysis: this.an,
       forms: this.forms,
       pcodeVAs: new Set(this.pcode.keys()),
+      renames: this.userRenames,
       comments: this.comments,
       reviews: this.evidenceReviews,
     });
@@ -719,6 +734,73 @@ export class Session {
       projectName: this.project.projectName,
       compileMode: this.project.isPCode ? 'P-Code' : 'Native x86',
     });
+  }
+
+  // --- persistent analysis database snapshots ---------------------------------------------
+  exportSnapshot(): AnalysisProjectSnapshot {
+    const p = this.project;
+    const { summary } = this.evidence();
+    return {
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      savedAt: new Date().toISOString(),
+      binary: {
+        fileName: this.name,
+        fileSize: this.img.bytes.length,
+        sha256: this.sha256,
+        imageBase: this.img.imageBase,
+        entryPoint: this.img.entryPoint,
+        isDll: this.img.isDll,
+        isPCode: p.isPCode,
+        projectName: p.projectName,
+        projectDescription: p.projectDescription,
+      },
+      sections: this.img.sections.map(s => ({
+        name: s.name, va: s.va, vsize: s.vsize, rawOffset: s.rawOffset, rawSize: s.rawSize, executable: s.executable,
+      })),
+      objects: p.objects.map(o => ({
+        index: o.index, name: o.name, kind: o.kind, controls: o.controls.length, methods: o.methods.length + o.pcodeMethodCount,
+      })),
+      annotations: {
+        renames: [...this.userRenames.entries()],
+        comments: [...this.comments.entries()],
+        evidenceReviews: [...this.evidenceReviews.entries()],
+      },
+      evidenceSummary: summary,
+      stats: {
+        procedures: this.an.funcs.length,
+        strings: this.an.strings.size,
+        imports: this.img.imports.length,
+        declares: p.declares.length,
+        forms: this.forms.size,
+        resources: this.img.resources.length,
+      },
+    };
+  }
+
+  exportSnapshotBytes(): Uint8Array {
+    return encodeSnapshot(this.exportSnapshot());
+  }
+
+  importSnapshot(raw: AnalysisProjectSnapshot | Uint8Array, force = false) {
+    const snap = raw instanceof Uint8Array ? decodeSnapshot(raw) : migrateSnapshot(raw);
+    const match = verifyBinaryMatch(snap, this.sha256);
+    if (!match.matches && !force) {
+      return { applied: { renames: 0, comments: 0, reviews: 0 }, sha256Match: false, expectedSha256: match.expectedSha256, actualSha256: match.actualSha256 };
+    }
+    let rn = 0, cm = 0, rv = 0;
+    for (const [va, name] of snap.annotations.renames) {
+      this.rename(va, name);
+      rn++;
+    }
+    for (const [va, text] of snap.annotations.comments) {
+      this.setComment(va, text);
+      cm++;
+    }
+    for (const [id, rev] of snap.annotations.evidenceReviews) {
+      this.evidenceReviews.set(id, rev);
+      rv++;
+    }
+    return { applied: { renames: rn, comments: cm, reviews: rv }, sha256Match: match.matches, expectedSha256: match.expectedSha256, actualSha256: match.actualSha256 };
   }
 
   // --- export -----------------------------------------------------------------------------

@@ -3,6 +3,8 @@ import type { Loaded } from './App';
 import type { CodeDoc, DisasmRow, EvidenceItem, EvidenceSummary, FormControlView, FormView, FuncInfo, GraphData, SearchResult, Tab, TreeNode, ValidationStatus } from './types';
 import { rpc, useRpc, invalidateCache } from './rpc';
 import { saveTypeLib, clearTypeLibs } from './tlbstore';
+import { loadProjectSnapshot, saveProjectSnapshot } from './projectStore';
+import type { AnalysisProjectSnapshot } from '../core/database/schema';
 import { I, Logo, iconFor } from './icons';
 import { Explorer } from './Explorer';
 import { CodeView } from './views/CodeView';
@@ -335,6 +337,73 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     finally { exporting.current = false; setExportBusy(false); }
   }, [ov]); // eslint-disable-line
 
+  const persistSnapshot = useCallback(async () => {
+    try {
+      const snap = await rpc.call<AnalysisProjectSnapshot>('exportSnapshot', []);
+      await saveProjectSnapshot(snap);
+    } catch { /* ignore */ }
+  }, []);
+
+  // Auto-save snapshot to IndexedDB whenever annotations change
+  useEffect(() => { if (gen > 0) void persistSnapshot(); }, [gen, persistSnapshot]);
+
+  // Auto-restore saved analysis annotations for this binary SHA-256
+  useEffect(() => {
+    if (!ov.sha256) return;
+    let cancelled = false;
+    loadProjectSnapshot(ov.sha256).then(async snap => {
+      if (cancelled || !snap) return;
+      const total = snap.annotations.renames.length + snap.annotations.comments.length + snap.annotations.evidenceReviews.length;
+      if (!total) return;
+      const res = await rpc.call<{ applied: { renames: number; comments: number; reviews: number }; sha256Match: boolean }>('importSnapshot', [snap]);
+      if (cancelled || !res.sha256Match) return;
+      invalidateCache();
+      const tr = await rpc.call<TreeNode[]>('tree', []);
+      setTree(tr);
+      setGen(g => g + 1);
+      say(`Restored saved analysis (${res.applied.renames} renames, ${res.applied.comments} comments, ${res.applied.reviews} reviews)`);
+    }).catch(() => { /* ignore */ });
+    return () => { cancelled = true; };
+  }, [ov.sha256]); // eslint-disable-line
+
+  const saveProjectFile = useCallback(async () => {
+    try {
+      const bytes = await rpc.call<Uint8Array>('exportSnapshotBytes', []);
+      const snap = await rpc.call<AnalysisProjectSnapshot>('exportSnapshot', []);
+      await saveProjectSnapshot(snap);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }));
+      a.download = (ov.projectName || ov.fileName.replace(/\.\w+$/, '')) + '.vblens';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      say(`Saved ${a.download} (${(bytes.length / 1024).toFixed(1)} KB)`);
+    } catch (e) { say('Save project failed: ' + (e as Error).message, true); }
+  }, [ov]); // eslint-disable-line
+
+  const loadProjectFile = useCallback(() => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.vblens,.json';
+    inp.onchange = async () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const res = await rpc.call<{ applied: { renames: number; comments: number; reviews: number }; sha256Match: boolean; expectedSha256: string }>('importSnapshot', [bytes, false]);
+        if (!res.sha256Match) {
+          say(`SHA-256 mismatch: snapshot is for ${res.expectedSha256.slice(0, 12)}…, not this binary`, true);
+          return;
+        }
+        invalidateCache();
+        setTree(await rpc.call<TreeNode[]>('tree', []));
+        setGen(g => g + 1);
+        await persistSnapshot();
+        say(`Loaded ${f.name} (${res.applied.renames} renames, ${res.applied.comments} comments, ${res.applied.reviews} reviews)`);
+      } catch (e) { say('Load project failed: ' + (e as Error).message, true); }
+    };
+    inp.click();
+  }, [persistSnapshot]); // eslint-disable-line
+
   const loadTlb = async (f: File) => {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
@@ -470,6 +539,8 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'dec', label: 'Show API declares', run: () => openSingle('declares') },
     { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
     { id: 'trc', label: 'Open P-Code tracer simulator', run: () => openSingle('tracer') },
+    { id: 'saveproj', label: 'Save analysis project (.vblens)', run: saveProjectFile },
+    { id: 'loadproj', label: 'Load analysis project (.vblens)', run: loadProjectFile },
     { id: 'ref', label: 'Show references (components)', run: () => openSingle('components') },
     { id: 'hex', label: 'Show hex view', run: () => openSingle('hex') },
     { id: 'tlb', label: 'Load type library (.ocx / .tlb / .dll) to name ActiveX members…', run: () => tlbInput.current?.click() },

@@ -12,6 +12,7 @@ import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/c
 import { runSemanticBenchmark } from '../src/core/benchmark/runner';
 import { PCodeSimulator } from '../src/core/tracing/simulator';
 import type { PCodeProc } from '../src/core/pcode/pcode';
+import { SNAPSHOT_SCHEMA_VERSION, decodeSnapshot, encodeSnapshot, migrateSnapshot, sha256Hex, verifyBinaryMatch, type AnalysisProjectSnapshot } from '../src/core/database/schema';
 import type { FormControl } from '../src/core/vb/forms';
 import type { VBObject, VBProject } from '../src/core/vb/structures';
 
@@ -206,6 +207,28 @@ ok('P-Code simulator executes arithmetic, branches, stubs, breakpoints, and flag
   const stUnsup = sim2.stepInto();
   assert.equal(stUnsup.status, 'UNSUPPORTED');
   assert.deepEqual(stUnsup.unsupportedOpcodes, ['FutureUnknownOp']);
+});
+
+ok('persistent analysis snapshot: SHA-256, gzip .vblens round-trip, migration, and mismatch detection', () => {
+  const abc = new TextEncoder().encode('abc');
+  assert.equal(sha256Hex(abc), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+
+  const snap: AnalysisProjectSnapshot = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    savedAt: '2026-12-30T00:00:00.000Z',
+    binary: { fileName: 'app.exe', fileSize: 1024, sha256: sha256Hex(abc), imageBase: 0x400000, entryPoint: 0x401000, isDll: false, isPCode: false, projectName: 'App', projectDescription: '' },
+    sections: [], objects: [],
+    annotations: { renames: [[0x401000, 'MainLoop']], comments: [[0x401010, 'init']], evidenceReviews: [['proc:00401000', { status: 'VERIFIED' }]] },
+    evidenceSummary: { total: 1, byConfidence: { HIGH: 1, MEDIUM: 0, LOW: 0, UNKNOWN: 0 }, byStatus: { EXACT: 1, RECONSTRUCTED: 0, INFERRED: 0, APPROXIMATE: 0, UNRESOLVED: 0 }, byValidation: { UNREVIEWED: 0, VERIFIED: 1, CORRECTED: 0, DISPUTED: 0 }, byType: { procedure: 1 } },
+    stats: { procedures: 1, strings: 0, imports: 0, declares: 0, forms: 0, resources: 0 },
+  };
+  const bytes = encodeSnapshot(snap);
+  const restored = decodeSnapshot(bytes);
+  assert.deepEqual(restored.annotations.renames, [[0x401000, 'MainLoop']]);
+  assert.equal(verifyBinaryMatch(restored, sha256Hex(abc)).matches, true);
+  assert.equal(verifyBinaryMatch(restored, '0'.repeat(64)).matches, false);
+  const migrated = migrateSnapshot({ binary: { fileName: 'old.exe', sha256: 'a'.repeat(64) } });
+  assert.equal(migrated.schemaVersion, SNAPSHOT_SCHEMA_VERSION);
 });
 
 console.log(`\n${n} checks passed`);
