@@ -12,6 +12,23 @@ import type { Line } from './native';
 
 export type VBType = 'String' | 'Long' | 'Integer' | 'Byte' | 'Boolean' | 'Single' | 'Double' | 'Currency' | 'Date' | 'Variant' | 'Object' | string;
 
+export interface RecoveredTypeInfo {
+  type: VBType;
+  array: boolean;
+  struct?: string;
+  comProgId?: string;
+  byRef?: boolean;
+  pointerAliased?: boolean;
+  udtFields?: { offset: number; type: VBType }[];
+}
+
+export interface RecoveredParamSpec {
+  name: string;
+  passing?: 'ByRef' | 'ByVal';
+  type?: VBType;
+  array?: boolean;
+}
+
 const STRING_FN = /^(Left|Right|Mid|Trim|LTrim|RTrim|LCase|UCase|Chr|ChrW|ChrB|Space|String|Hex|Oct|Str|Format|Environ|Command|Dir|CurDir|Input|InputB|StrConv|StrReverse|Replace|Join|MonthName|WeekdayName|Error|LeftB|RightB|MidB)\$$/;
 const FN_TYPES: Record<string, VBType> = {
   CStr: 'String', StrReverse: 'String', Replace: 'String', Join: 'String', StrConv: 'String', Space: 'String', String: 'String',
@@ -23,6 +40,7 @@ const FN_TYPES: Record<string, VBType> = {
   CCur: 'Currency', CDate: 'Date', Now: 'Date', Date: 'Date', Time: 'Date', DateAdd: 'Date', DateSerial: 'Date', TimeSerial: 'Date', DateValue: 'Date', TimeValue: 'Date', FileDateTime: 'Date',
   CVar: 'Variant', IIf: 'Variant', Array: 'Variant', Choose: 'Variant', Switch: 'Variant', CVErr: 'Variant',
   CreateObject: 'Object', GetObject: 'Object', FileLen: 'Long', GetAttr: 'Integer', DateDiff: 'Long', Partition: 'String', TypeName: 'String',
+  VarPtr: 'Long', StrPtr: 'Long', ObjPtr: 'Long', Split: 'String', Filter: 'String',
 };
 /** Members whose type is the same on every control that has them. */
 const MEMBER_TYPES: Record<string, VBType> = {
@@ -102,8 +120,44 @@ export function exprType(e: E, varType: (n: string) => VBType | undefined): VBTy
   }
 }
 
-interface Evidence { types: Map<VBType, number>; array?: boolean; udt?: boolean; struct?: string }
+interface Evidence {
+  types: Map<VBType, number>;
+  array?: boolean;
+  udt?: boolean;
+  struct?: string;
+  comProgId?: string;
+  byRef?: boolean;
+  pointerAliased?: boolean;
+  udtFields?: Map<number, VBType>;
+}
 type Assign = Extract<Stmt, { k: 'assign' }>;
+
+/** Extract a literal COM ProgID from CreateObject("...") / GetObject(, "..."). */
+export function extractComProgId(e: E): string | undefined {
+  const u = unref(e);
+  if (u.k !== 'call') return undefined;
+  const fn = u.f.replace(/^VBA\./, '');
+  if (fn === 'CreateObject' && u.args[0]) {
+    const a0 = unref(u.args[0]);
+    if (a0.k === 's' && a0.v.trim()) return a0.v.trim();
+  }
+  if (fn === 'GetObject') {
+    for (const arg of u.args) {
+      const a = unref(arg);
+      if (a.k === 's' && a.v.trim()) return a.v.trim();
+    }
+  }
+  return undefined;
+}
+
+const ARRAY_RETURN_FN = new Set(['Split', 'Filter']);
+const PTR_FN = new Set(['VarPtr', 'StrPtr', 'ObjPtr']);
+const MEM_ACCESS_TYPES: Record<string, VBType> = {
+  GetMem1: 'Byte', PutMem1: 'Byte',
+  GetMem2: 'Integer', PutMem2: 'Integer',
+  GetMem4: 'Long', PutMem4: 'Long',
+  GetMem8: 'Double', PutMem8: 'Double',
+};
 
 /** Walk an expression as it is printed: inlined definitions are part of it, others are their variable. */
 function walkShown(e: E, fn: (x: E) => void) {
@@ -130,16 +184,29 @@ function asVar(e: E): string | undefined {
  * conditions. `classOf` names the class of an object expression (a control on a form, a
  * project class) when the decompiler knows it.
  */
-export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) => boolean, classOf: (e: E) => string | undefined): Map<string, { type: VBType; array: boolean; struct?: string }> {
+export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) => boolean, classOf: (e: E) => string | undefined): Map<string, RecoveredTypeInfo> {
   const ev = new Map<string, Evidence>();
-  const add = (n: string, t: VBType | undefined, w: number) => {
-    if (!t || !isLocal(n)) return;
+  const ensure = (n: string): Evidence | undefined => {
+    if (!isLocal(n)) return undefined;
     let e = ev.get(n);
     if (!e) ev.set(n, e = { types: new Map() });
-    e.types.set(t, (e.types.get(t) ?? 0) + w);
+    return e;
   };
-  const struct = (n: string, t: string) => { if (!isLocal(n)) return; let e = ev.get(n); if (!e) ev.set(n, e = { types: new Map() }); e.struct = t; };
-  const mark = (n: string, k: 'array' | 'udt') => { if (!isLocal(n)) return; let e = ev.get(n); if (!e) ev.set(n, e = { types: new Map() }); e[k] = true; };
+  const add = (n: string, t: VBType | undefined, w: number) => {
+    if (!t) return;
+    const e = ensure(n);
+    if (e) e.types.set(t, (e.types.get(t) ?? 0) + w);
+  };
+  const struct = (n: string, t: string) => { const e = ensure(n); if (e) e.struct = t; };
+  const mark = (n: string, k: 'array' | 'udt' | 'byRef' | 'pointerAliased') => { const e = ensure(n); if (e) e[k] = true; };
+  const setProgId = (n: string, pid: string) => { const e = ensure(n); if (e) e.comProgId = pid; };
+  const addUdtField = (n: string, offset: number, ft: VBType) => {
+    const e = ensure(n);
+    if (!e) return;
+    e.udt = true;
+    e.udtFields ??= new Map();
+    if (!e.udtFields.has(offset) || e.udtFields.get(offset) === 'Variant') e.udtFields.set(offset, ft);
+  };
   let resolved = new Map<string, VBType>();
   const varType = (n: string) => resolved.get(n);
   const visitUses = (root: E) => walkShown(root, x => {
@@ -160,9 +227,33 @@ export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) 
       if (l && isNum(x.r, rt)) add(l, rt && NUM[rt] && rt !== 'Boolean' ? rt : 'Long', 1);
       if (r && isNum(x.l, lt)) add(r, lt && NUM[lt] && lt !== 'Boolean' ? lt : 'Long', 1);
     }
-    if (x.k === 'mc' && /^field_/.test(x.n)) { const v = asVar(x.o); if (v) mark(v, 'udt'); }
+    if (x.k === 'mc' && /^field_([0-9A-Fa-f]+)$/.test(x.n)) {
+      const v = asVar(x.o);
+      if (v) {
+        const off = parseInt(x.n.slice(6), 16);
+        addUdtField(v, Number.isFinite(off) ? off : 0, 'Variant');
+      }
+    }
     // structures passed to Win32 APIs (CreateProcess, GetThreadContext, Process32First...)
-    if (x.k === 'call') x.args.forEach((a, i) => { const t = apiStruct(x.f, i); const u = unref(a); const v = asVar(u.k === 'a' ? u.e : a); if (t && v) struct(v, t); });
+    if (x.k === 'call') {
+      const fn = x.f.replace(/^VBA\./, '');
+      x.args.forEach((a, i) => {
+        const t = apiStruct(fn, i);
+        const u = unref(a);
+        const v = asVar(u.k === 'a' ? u.e : a);
+        if (t && v) { struct(v, t); mark(v, 'byRef'); }
+      });
+      if (PTR_FN.has(fn) && x.args[0]) {
+        const u = unref(x.args[0]);
+        const v = asVar(u.k === 'a' ? u.e : u);
+        if (v) { mark(v, 'pointerAliased'); mark(v, 'byRef'); }
+      }
+      if (MEM_ACCESS_TYPES[fn] && x.args[1]) {
+        const u = unref(x.args[1]);
+        const v = asVar(u.k === 'a' ? u.e : u);
+        if (v) { add(v, MEM_ACCESS_TYPES[fn], 4); if (fn.startsWith('GetMem')) mark(v, 'byRef'); }
+      }
+    }
     if (x.k === 'call' && /^(UBound|LBound)$/.test(x.f)) { const v = asVar(x.args[0] ?? { k: 'missing' }); if (v) mark(v, 'array'); }
   });
   // two rounds so variables copied from other variables pick up their type
@@ -175,6 +266,12 @@ export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) 
         if (d.k === 'v') {
           const src = unref(st.src);
           if (st.vt) add(d.n, st.vt, 5);
+          const pid = extractComProgId(src);
+          if (pid) { setProgId(d.n, pid); add(d.n, 'Object', 4); }
+          if (src.k === 'call' && ARRAY_RETURN_FN.has(src.f.replace(/^VBA\./, ''))) {
+            mark(d.n, 'array');
+            add(d.n, 'String', 4);
+          }
           if (st.set && st.vt === 'Variant') { /* Set into a Variant */ }
           else if (st.set) add(d.n, classOf(st.src) ?? exprType(st.src, varType) ?? 'Object', 4);
           else if (src.k === 'c' && src.t !== 'bool') add(d.n, 'Long', 1);
@@ -183,6 +280,18 @@ export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) 
             add(d.n, t, 3);
             // a late-bound property (unknown member) comes back as a Variant
             if (!t && src.k === 'mc' && (src.kind === 'get' || src.kind === undefined) && /^(DispID_|Method_)|^Item$/.test(src.n)) add(d.n, 'Variant', 1);
+          }
+        } else if (d.k === 'call' && isLocal(d.f)) {
+          // Indexed SAFEARRAY element store: arr(i) = expr -> recover element type!
+          mark(d.f, 'array');
+          const et = exprType(st.src, varType);
+          if (et) add(d.f, et, 3);
+        } else if (d.k === 'mc' && /^field_([0-9A-Fa-f]+)$/.test(d.n)) {
+          const v = asVar(d.o);
+          const ft = exprType(st.src, varType);
+          if (v && ft) {
+            const off = parseInt(d.n.slice(6), 16);
+            addUdtField(v, Number.isFinite(off) ? off : 0, ft);
           }
         }
         visitUses(st.src);
@@ -196,7 +305,10 @@ export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) 
       } else if (st.k === 'expr') visitUses(st.e);
       else if (st.k === 'text') {
         // ReDim x(...) / Erase x / Open ... As #x
-        for (const m of st.t.matchAll(/\b(?:ReDim(?: Preserve)?|Erase) (var_[0-9A-F]+)\b/g)) mark(m[1], 'array');
+        for (const m of st.t.matchAll(/\b(?:ReDim(?: Preserve)?|Erase) ([A-Za-z_]\w*)\b/g)) {
+          mark(m[1], 'array');
+          mark(m[1], 'byRef');
+        }
       }
     }
     for (const c of conds) visitUses(c);
@@ -212,14 +324,68 @@ export function inferLocalTypes(stmts: Stmt[], conds: E[], isLocal: (n: string) 
       resolved.set(n, t);
     }
   }
-  const out = new Map<string, { type: VBType; array: boolean; struct?: string }>();
+  const out = new Map<string, RecoveredTypeInfo>();
   for (const [n, e] of ev) {
     // a structure argument: the variable is the structure's first member, keep it unless
     // stronger evidence says the slot also holds something else
     const strong = [...e.types].some(([, w]) => w >= 3);
-    out.set(n, { type: e.struct && !strong ? e.struct : resolved.get(n) ?? 'Variant', array: !!e.array, struct: e.struct });
+    const udtFields = e.udtFields?.size
+      ? [...e.udtFields.entries()].sort((a, b) => a[0] - b[0]).map(([offset, type]) => ({ offset, type }))
+      : undefined;
+    out.set(n, {
+      type: e.struct && !strong ? e.struct : resolved.get(n) ?? 'Variant',
+      array: !!e.array,
+      struct: e.struct,
+      comProgId: e.comProgId,
+      byRef: e.byRef,
+      pointerAliased: e.pointerAliased,
+      udtFields,
+    });
   }
   return out;
+}
+
+/**
+ * Recover ByRef/ByVal passing convention and concrete VB6 types for procedure arguments.
+ */
+export function inferParamSpecs(
+  stmts: Stmt[],
+  conds: E[],
+  paramNames: string[],
+  classOf: (e: E) => string | undefined,
+): RecoveredParamSpec[] {
+  if (!paramNames.length) return [];
+  const paramSet = new Set(paramNames);
+  const inferred = inferLocalTypes(stmts, conds, n => paramSet.has(n), classOf);
+  const mutated = new Set<string>();
+  const derefed = new Set<string>();
+  for (const st of stmts) {
+    if (st.k === 'assign' && !st.inline) {
+      if (st.dst.k === 'v' && paramSet.has(st.dst.n)) mutated.add(st.dst.n);
+      if (st.dst.k === 'm') {
+        const b = asVar(st.dst.base);
+        if (b && paramSet.has(b)) { mutated.add(b); derefed.add(b); }
+      }
+      walkShown(st.src, x => {
+        if (x.k === 'm') { const b = asVar(x.base); if (b && paramSet.has(b)) derefed.add(b); }
+      });
+    } else if (st.k === 'expr') {
+      walkShown(st.e, x => {
+        if (x.k === 'm') { const b = asVar(x.base); if (b && paramSet.has(b)) derefed.add(b); }
+      });
+    }
+  }
+  return paramNames.map(name => {
+    const info = inferred.get(name);
+    if (!info && !mutated.has(name) && !derefed.has(name)) return { name };
+    const isByRef = mutated.has(name) || derefed.has(name) || !!info?.byRef || !!info?.array || !!info?.struct;
+    return {
+      name,
+      passing: isByRef ? 'ByRef' : info?.type ? 'ByVal' : undefined,
+      type: info?.type,
+      array: info?.array,
+    };
+  });
 }
 
 const IDENT = /\b[A-Za-z_]\w*\b/g;
@@ -228,7 +394,7 @@ const IDENT = /\b[A-Za-z_]\w*\b/g;
  * Add Dim lines for the local variables that appear in the code, and give For counters
  * short names (i, j, k...) when those names are free.
  */
-export function declareLocals(lines: Line[], types: Map<string, { type: VBType; array: boolean; struct?: string }>, localRe: RegExp): Line[] {
+export function declareLocals(lines: Line[], types: Map<string, RecoveredTypeInfo>, localRe: RegExp): Line[] {
   const used = new Set<string>();
   for (const l of lines) for (const m of l.text.matchAll(IDENT)) used.add(m[0]);
   // loop counters
@@ -255,10 +421,19 @@ export function declareLocals(lines: Line[], types: Map<string, { type: VBType; 
   for (const l of lines) for (const m of l.text.matchAll(/\b(?:ReDim(?: Preserve)? |Erase |[LU]Bound\()(var_[0-9A-F]+)\b/g)) arrays.add(m[1]);
   const decl: Line[] = seen.map(n => {
     const t0 = types.get(n);
-    const t = t0 ? { ...t0, array: t0.array || arrays.has(n) } : arrays.has(n) ? { type: 'Variant', array: true } : undefined;
+    const t: RecoveredTypeInfo | undefined = t0
+      ? { ...t0, array: t0.array || arrays.has(n) }
+      : arrays.has(n) ? { type: 'Variant', array: true } : undefined;
     const name = rename.get(n) ?? n;
     const ty = t?.type ?? (rename.has(n) ? 'Long' : 'Variant');
-    const note = t?.struct && t.struct !== ty ? `  ' also used as a ${t.struct} structure` : '';
+    const notes: string[] = [];
+    if (t?.struct && t.struct !== ty) notes.push(`also used as a ${t.struct} structure`);
+    if (t?.comProgId) notes.push(`COM: ${t.comProgId}`);
+    if (t?.pointerAliased) notes.push('pointer-aliased via VarPtr/StrPtr/ObjPtr');
+    if (t?.udtFields?.length) {
+      notes.push(`UDT fields: ${t.udtFields.map(f => `+0x${f.offset.toString(16).toUpperCase().padStart(2, '0')} ${f.type}`).join(', ')}`);
+    }
+    const note = notes.length ? `  ' ${notes.join('; ')}` : '';
     return { text: `Dim ${name}${t?.array ? '()' : ''} As ${ty}${note}`, indent: 1, kind: 'decl' as const };
   });
   return [...decl, { text: '', indent: 1 }, ...out];

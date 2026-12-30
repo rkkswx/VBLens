@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { selectCases, type Line } from '../src/core/decompiler/native';
 import { negate, printE, type E } from '../src/core/decompiler/ir';
-import { declareLocals, exprType, apiStruct } from '../src/core/decompiler/types';
+import { declareLocals, exprType, apiStruct, inferLocalTypes, inferParamSpecs } from '../src/core/decompiler/types';
 import { VB_CLASSES_BY_EVENT_GUID, VB_CLASSES_BY_NAME, INTERFACES_BY_GUID, lookupMember, BUNDLED_TYPELIBS } from '../src/core/data/vbclasses';
 import pcodeOpcodes from '../src/core/data/pcode-opcodes.json';
 import { buildFrmWithFrx, formatDeclareStatement, generateWin32ApiModule, resolveOcxHeader } from '../src/core/vb/reconstructor';
@@ -381,6 +381,39 @@ ok('VB6 Runtime Intelligence resolves MSVBVM60/50 exports by name and ordinal wi
   assert.ok(putMem4?.related.includes('GetMem4'));
   const varPtr = lookupRuntimeFunction('#644');
   assert.equal(varPtr?.name, 'VarPtr');
+});
+
+ok('Advanced Type Recovery infers COM ProgID, SAFEARRAY elements, ByRef params, VarPtr aliasing, and UDT fields', () => {
+  const stmts = [
+    { k: 'assign' as const, va: 0x401000, dst: { k: 'v' as const, n: 'var_10' }, src: { k: 'call' as const, f: 'CreateObject', args: [{ k: 's' as const, v: 'Scripting.FileSystemObject' }] }, set: true },
+    { k: 'assign' as const, va: 0x401004, dst: { k: 'v' as const, n: 'var_14' }, src: { k: 'call' as const, f: 'Split', args: [{ k: 'v' as const, n: 'arg_8' }, { k: 's' as const, v: ';' }] } },
+    { k: 'assign' as const, va: 0x401008, dst: { k: 'v' as const, n: 'var_18' }, src: { k: 'call' as const, f: 'VarPtr', args: [{ k: 'v' as const, n: 'var_1C' }] } },
+    { k: 'assign' as const, va: 0x40100c, dst: { k: 'mc' as const, o: { k: 'v' as const, n: 'var_20' }, n: 'field_0', args: [] }, src: { k: 'call' as const, f: 'CLng', args: [] } },
+    { k: 'assign' as const, va: 0x401010, dst: { k: 'mc' as const, o: { k: 'v' as const, n: 'var_20' }, n: 'field_4', args: [] }, src: { k: 's' as const, v: 'hello' } },
+    { k: 'assign' as const, va: 0x401014, dst: { k: 'v' as const, n: 'arg_8' }, src: { k: 's' as const, v: 'out' } },
+    { k: 'assign' as const, va: 0x401018, dst: { k: 'v' as const, n: 'var_24' }, src: { k: 'b' as const, op: '+', l: { k: 'v' as const, n: 'arg_C' }, r: { k: 'c' as const, v: 1 } } },
+  ];
+  const locals = inferLocalTypes(stmts, [], n => n.startsWith('var_'), () => undefined);
+  assert.equal(locals.get('var_10')?.comProgId, 'Scripting.FileSystemObject');
+  assert.equal(locals.get('var_14')?.array, true);
+  assert.equal(locals.get('var_14')?.type, 'String');
+  assert.equal(locals.get('var_18')?.type, 'Long');
+  assert.equal(locals.get('var_1C')?.pointerAliased, true);
+  assert.deepEqual(locals.get('var_20')?.udtFields, [{ offset: 0, type: 'Long' }, { offset: 4, type: 'String' }]);
+
+  const params = inferParamSpecs(stmts, [], ['arg_8', 'arg_C'], () => undefined);
+  assert.deepEqual(params[0], { name: 'arg_8', passing: 'ByRef', type: 'String', array: false });
+  assert.equal(params[1].name, 'arg_C');
+  assert.equal(params[1].passing, undefined);
+
+  const decl = declareLocals(
+    [L(1, 'Set var_10 = CreateObject("Scripting.FileSystemObject")'), L(1, 'var_14 = Split(arg_8, ";")'), L(1, 'var_20.field_4 = "hello"')],
+    locals,
+    /^var_[0-9A-F]+$/,
+  );
+  assert.match(decl[0].text, /Dim var_10 As Object\s+' COM: Scripting\.FileSystemObject/);
+  assert.match(decl[1].text, /Dim var_14\(\) As String/);
+  assert.match(decl[2].text, /UDT fields: \+0x00 Long, \+0x04 String/);
 });
 
 console.log(`\n${n} checks passed`);

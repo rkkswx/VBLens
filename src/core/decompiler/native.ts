@@ -11,7 +11,7 @@
 //   5. temp inlining and pretty-printing.
 
 import type { Analysis, Block, Func, FuncCode } from '../analysis/analysis';
-import { declareLocals, inferLocalTypes } from './types';
+import { declareLocals, inferLocalTypes, inferParamSpecs } from './types';
 import { disassembleFunction, symbolName } from '../analysis/analysis';
 import type { Insn, Operand } from '../x86/decoder';
 import { hex } from '../pe/pe';
@@ -2035,11 +2035,20 @@ export class NativeDecompiler {
     const f = this.f;
     let nargs = Math.max(0, f.argBytes / 4 - (this.isObjMethod ? 1 : 0));
     if (this.retArgHidden) nargs--;
-    const params: string[] = [];
+    const rawNames: string[] = [];
     for (let k = 0; k < nargs; k++) {
       const o = (this.isObjMethod ? 8 : 4) + k * 4;
-      params.push(this.slotName(o));
+      rawNames.push(this.slotName(o));
     }
+    const conds = [...this.blockCond.values()].filter(c => !!c).map(c => c!.cond);
+    const specs = inferParamSpecs(this.stmts, conds, rawNames, e => this.controlClassOf(e)?.name);
+    const params = specs.map(sp => {
+      if (!sp.type && !sp.passing) return sp.name;
+      const prefix = sp.passing ? `${sp.passing} ` : '';
+      const arr = sp.array ? '()' : '';
+      const suffix = sp.type ? ` As ${sp.type}` : '';
+      return `${prefix}${sp.name}${arr}${suffix}`;
+    });
     const kw = f.kind === 'event' || f.kind === 'main' ? 'Private Sub' : this.hasReturn() ? 'Public Function' : 'Public Sub';
     return `${kw} ${f.name}(${params.join(', ')})${this.retType ? ' As ' + this.retType : ''}`;
   }

@@ -121,6 +121,7 @@
 | **Static Tracing** | Static disassembly & decompile | Safe internal **P-Code Tracing Simulator** + **Native x86 Symbolic Execution Tracer** (registers, flags, stack slots, branch Force Take/Skip, breakpoints, trace JSON) |
 | **Persistence** | TypeLib IndexedDB cache | **Annotation & Metadata Persistence** (SHA-256, IndexedDB auto-save/restore for renames, comments & evidence reviews, schema migrations, `.vblens` files) |
 | **Graph, Resources & Diff** | Per-procedure CFG | **Project Intelligence Graph**, **Unified Resource Explorer** (PE + FRX), and **Semantic Binary Diff** |
+| **Type Recovery** | Basic local `Dim` & Win32 structs | **Advanced Type Recovery**: `ByRef`/`ByVal` parameter signatures, COM ProgID (`CreateObject`), `SAFEARRAY` element types (`Split`/`Filter`/stores), `VarPtr` aliasing, and UDT field layouts |
 | **Runtime Intelligence** | Ordinal name lookup | **MSVBVM50/60 Knowledge Base** (630+ exports: ordinals, signatures, return types, behavior, risk tags, related pairs, and binary risk profiler) |
 | **MCP Server** | 28 tools | **38 tools** (+10 provenance, tracing, runtime intelligence, graph, dependency, resource, diff, and report tools) |
 
@@ -195,7 +196,7 @@ Open the local Vite URL (default `http://localhost:5174/`) and drop any VB5/VB6 
 ### Build & Verify
 ```bash
 npm run typecheck    # Strict TypeScript check
-npm run test:unit    # 21 core unit tests (including MSVBVM60 runtime intel, Native x86 symbolic tracer & 38-tool MCP check)
+npm run test:unit    # 22 core unit tests (including Advanced Type Recovery, MSVBVM60 intel & Native symbolic tracer)
 npm run benchmark    # Ground-truth semantic benchmark
 npm run build        # Single-file web bundle (dist/index.html)
 npm run build:mcp    # Standalone MCP server (dist-mcp/vblens-mcp.mjs)

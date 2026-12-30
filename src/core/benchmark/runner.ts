@@ -8,7 +8,7 @@
 
 import { selectCases, type Line } from '../decompiler/native';
 import { negate, printE, type E } from '../decompiler/ir';
-import { declareLocals, exprType } from '../decompiler/types';
+import { declareLocals, exprType, inferLocalTypes, inferParamSpecs } from '../decompiler/types';
 import { buildFrmWithFrx, formatDeclareStatement, resolveOcxHeader } from '../vb/reconstructor';
 import { CONFIDENCE_RULES } from '../evidence/model';
 import type { FormControl } from '../vb/forms';
@@ -200,6 +200,27 @@ const GROUND_TRUTH_CASES: BenchmarkCase[] = [
     run: () => {
       const bad = Object.values(CONFIDENCE_RULES).filter(r => r.isHeuristic && r.status === 'EXACT');
       return bad.length === 0 ? { outcome: 'EXACT' } : { outcome: 'FAILED', detail: bad.map(b => b.rule_id).join(', ') };
+    },
+  },
+  {
+    id: 'type_advanced_com_safearray_byref_udt',
+    category: 'type_recovery',
+    name: 'Advanced Type Recovery for COM ProgID, SAFEARRAY, ByRef, VarPtr, and UDT fields',
+    run: () => {
+      const stmts = [
+        { k: 'assign' as const, va: 0x401000, dst: { k: 'v' as const, n: 'var_10' }, src: { k: 'call' as const, f: 'CreateObject', args: [{ k: 's' as const, v: 'WScript.Shell' }] }, set: true },
+        { k: 'assign' as const, va: 0x401004, dst: { k: 'v' as const, n: 'var_14' }, src: { k: 'call' as const, f: 'Split', args: [{ k: 'v' as const, n: 'arg_8' }, { k: 's' as const, v: ',' }] } },
+        { k: 'assign' as const, va: 0x401008, dst: { k: 'v' as const, n: 'arg_8' }, src: { k: 's' as const, v: 'updated' } },
+        { k: 'assign' as const, va: 0x40100c, dst: { k: 'mc' as const, o: { k: 'v' as const, n: 'var_20' }, n: 'field_4', args: [] }, src: { k: 's' as const, v: 'name' } },
+      ];
+      const locals = inferLocalTypes(stmts, [], n => n.startsWith('var_'), () => undefined);
+      const params = inferParamSpecs(stmts, [], ['arg_8'], () => undefined);
+      const ok =
+        locals.get('var_10')?.comProgId === 'WScript.Shell' &&
+        locals.get('var_14')?.array === true && locals.get('var_14')?.type === 'String' &&
+        locals.get('var_20')?.udtFields?.[0]?.offset === 4 && locals.get('var_20')?.udtFields?.[0]?.type === 'String' &&
+        params[0]?.passing === 'ByRef' && params[0]?.type === 'String';
+      return ok ? { outcome: 'EXACT' } : { outcome: 'FAILED' };
     },
   },
 ];
