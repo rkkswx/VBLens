@@ -16,7 +16,8 @@
     "desktop": "npm run build && npm run build:mcp && node desktop/build.mjs stage && electron build/app",
     "dist:win": "npm run build && npm run build:mcp && node desktop/build.mjs win32",
     "dist:linux": "npm run build && npm run build:mcp && node desktop/build.mjs linux",
-    "test:unit": "tsx tests/unit-test.ts"
+    "test:unit": "tsx tests/unit-test.ts",
+    "benchmark": "tsx tests/benchmark.ts"
   },
   "keywords": [
     "visual basic",

@@ -7,6 +7,9 @@ import { parseVBProject, VBProject, VBObject } from './vb/structures';
 import { analyze, Analysis, disassembleFunction, symbolName, funcContaining, Func } from './analysis/analysis';
 import { parseForm, ParsedForm, FormControl } from './vb/forms';
 import { buildFrmWithFrx, buildVb6ResFile, collectVbpObjectLines, generateWin32ApiModule, parsePeVersionInfo } from './vb/reconstructor';
+import { collectEvidence } from './evidence/collector';
+import { exportEvidenceCsv, exportEvidenceJson } from './evidence/export';
+import { summarizeEvidence, type EvidenceItem, type EvidenceReview, type EvidenceSummary, type ValidationStatus } from './evidence/model';
 import { decompileNative, DecompileResult } from './decompiler/native';
 import { insnTokens, Tok } from './x86/format';
 import { zipSync, strToU8 } from 'fflate';
@@ -82,6 +85,7 @@ export class Session {
   forms = new Map<number, ParsedForm>();
   decompCache = new Map<number, DecompileResult>();
   comments = new Map<number, string>();
+  evidenceReviews = new Map<string, EvidenceReview>();
   pcode = new Map<number, PCodeProc>(); // p-code procedures by VA
   fileHash: string;
 
@@ -225,6 +229,7 @@ export class Session {
     out.push({ id: 'components', label: 'References', kind: 'components', badge: String(p.components.length) });
     out.push({ id: 'strings', label: 'Strings', kind: 'strings', badge: String(this.an.strings.size) });
     out.push({ id: 'imports', label: 'Imports', kind: 'imports', badge: String(this.img.imports.length) });
+    out.push({ id: 'evidence', label: 'Evidence', kind: 'evidence' });
     out.push({ id: 'hex', label: 'Hex view', kind: 'hex' });
     return out;
   }
@@ -643,6 +648,36 @@ export class Session {
     }
     this.decompCache.clear();
     return { name: tl.name, classes: classes.length, types: tl.types.length };
+  }
+
+  // --- evidence ---------------------------------------------------------------------------
+  evidence(): { items: EvidenceItem[]; summary: EvidenceSummary } {
+    const items = collectEvidence({
+      img: this.img,
+      project: this.project,
+      analysis: this.an,
+      forms: this.forms,
+      pcodeVAs: new Set(this.pcode.keys()),
+      comments: this.comments,
+      reviews: this.evidenceReviews,
+    });
+    return { items, summary: summarizeEvidence(items) };
+  }
+
+  setEvidenceReview(id: string, status: ValidationStatus, note?: string) {
+    if (status === 'UNREVIEWED' && !note) this.evidenceReviews.delete(id);
+    else this.evidenceReviews.set(id, { status, note, updatedAt: Date.now() });
+    return this.evidence();
+  }
+
+  exportEvidence(format: 'json' | 'csv'): string {
+    const { items } = this.evidence();
+    if (format === 'csv') return exportEvidenceCsv(items);
+    return exportEvidenceJson(items, {
+      fileName: this.name,
+      projectName: this.project.projectName,
+      compileMode: this.project.isPCode ? 'P-Code' : 'Native x86',
+    });
   }
 
   // --- export -----------------------------------------------------------------------------

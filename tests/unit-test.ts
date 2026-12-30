@@ -7,6 +7,9 @@ import { declareLocals, exprType, apiStruct } from '../src/core/decompiler/types
 import { VB_CLASSES_BY_EVENT_GUID, VB_CLASSES_BY_NAME, INTERFACES_BY_GUID, lookupMember, BUNDLED_TYPELIBS } from '../src/core/data/vbclasses';
 import pcodeOpcodes from '../src/core/data/pcode-opcodes.json';
 import { buildFrmWithFrx, formatDeclareStatement, generateWin32ApiModule, resolveOcxHeader } from '../src/core/vb/reconstructor';
+import { exportEvidenceCsv, exportEvidenceJson } from '../src/core/evidence/export';
+import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/core/evidence/model';
+import { runSemanticBenchmark } from '../src/core/benchmark/runner';
 import type { FormControl } from '../src/core/vb/forms';
 import type { VBObject, VBProject } from '../src/core/vb/structures';
 
@@ -136,6 +139,32 @@ ok('reconstructor builds binary .frx with valid picture/list offsets, Win32 APIs
   assert.equal(mod.match(/Declare Sub Sleep/g)?.length, 1);
 
   assert.equal(resolveOcxHeader('MSComctlLib.ListView', 'Proj1')?.vbp, 'Object={831FDD16-0C5C-11D2-A9FC-0000F8754DA1}#2.0#0; MSCOMCTL.OCX');
+});
+
+ok('evidence provenance rules, CSV/JSON export, and semantic benchmark pass', () => {
+  for (const rule of Object.values(CONFIDENCE_RULES)) {
+    if (rule.isHeuristic) assert.notEqual(rule.status, 'EXACT', `Heuristic rule ${rule.rule_id} must not be EXACT`);
+  }
+  const sample: EvidenceItem[] = [{
+    id: 'proc:00401000', entity_name: 'Form1.Form_Load', source_address: 0x00401000, source_type: 'typelib',
+    procedure_address: 0x00401000, evidence_type: 'event', evidence_description: 'Event bound at 0x00401000',
+    confidence_level: 'HIGH', reconstruction_status: 'EXACT', related_addresses: [0x00401100],
+    validation_status: 'VERIFIED', rule_id: 'EV_TYPED_EVENT', note: 'Checked, "ok"',
+  }];
+  const sum = summarizeEvidence(sample);
+  assert.equal(sum.total, 1);
+  assert.equal(sum.byStatus.EXACT, 1);
+  assert.equal(sum.byValidation.VERIFIED, 1);
+  const csv = exportEvidenceCsv(sample);
+  assert.match(csv, /^id,entity_name,/);
+  assert.match(csv, /"Checked, ""ok"""/);
+  const json = JSON.parse(exportEvidenceJson(sample, { fileName: 'test.exe' }));
+  assert.equal(json.schemaVersion, 1);
+  assert.equal(json.items[0].source_address_hex, '0x00401000');
+
+  const bench = runSemanticBenchmark();
+  assert.equal(bench.metrics.failedCount, 0);
+  assert.ok(bench.metrics.exactCount >= 9);
 });
 
 console.log(`\n${n} checks passed`);

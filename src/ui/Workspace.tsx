@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Loaded } from './App';
-import type { CodeDoc, DisasmRow, FormControlView, FormView, FuncInfo, GraphData, SearchResult, Tab, TreeNode } from './types';
+import type { CodeDoc, DisasmRow, EvidenceItem, EvidenceSummary, FormControlView, FormView, FuncInfo, GraphData, SearchResult, Tab, TreeNode, ValidationStatus } from './types';
 import { rpc, useRpc, invalidateCache } from './rpc';
 import { saveTypeLib, clearTypeLibs } from './tlbstore';
 import { I, Logo, iconFor } from './icons';
@@ -12,6 +12,7 @@ import { HexView, Section } from './views/HexView';
 import { OverviewView } from './views/Overview';
 import { DataTable, GrepView, GrepHit, hex8 } from './views/Tables';
 import { FormDesigner, findControl } from './views/FormDesigner';
+import { EvidenceView } from './views/EvidenceView';
 import { ProcInspector, ControlInspector, FileInspector } from './Inspector';
 import { copyText, store, vbIdentifierError } from './util';
 import { Palette, Prompt, XrefsDialog, XrefItem, ContextMenu, MenuItem, Peek, PeekData, Toast, Command } from './Overlays';
@@ -26,7 +27,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -466,6 +467,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'str', label: 'Show strings', run: () => openSingle('strings') },
     { id: 'imp', label: 'Show imports', run: () => openSingle('imports') },
     { id: 'dec', label: 'Show API declares', run: () => openSingle('declares') },
+    { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
     { id: 'ref', label: 'Show references (components)', run: () => openSingle('components') },
     { id: 'hex', label: 'Show hex view', run: () => openSingle('hex') },
     { id: 'tlb', label: 'Load type library (.ocx / .tlb / .dll) to name ActiveX members…', run: () => tlbInput.current?.click() },
@@ -741,6 +743,7 @@ function TabBody(p: BodyProps) {
     case 'imports': return <ImportsBody {...p} />;
     case 'declares': return <DeclaresBody {...p} />;
     case 'components': return <ComponentsBody {...p} />;
+    case 'evidence': return <EvidenceBody {...p} />;
     case 'hex': return <HexBody {...p} />;
     case 'grep': return <GrepBody {...p} />;
     default: return <div className="view" />;
@@ -934,6 +937,36 @@ function ComponentsBody({ tlb }: BodyProps) {
           { key: 'file', title: 'File', width: 160, get: x => x.file, mono: true },
           { key: 'guid', title: 'GUID', get: x => x.guid, mono: true, render: x => <span className="faint">{x.guid}</span> },
         ]} />
+    </div>
+  );
+}
+
+function EvidenceBody({ gen, navigate, ov, say }: BodyProps) {
+  const [rev, setRev] = useState(0);
+  const r = useRpc<{ items: EvidenceItem[]; summary: EvidenceSummary }>('evidence', [], gen + rev);
+  if (!r.data) return <Loading err={r.error} />;
+  const onReview = async (id: string, status: ValidationStatus, note?: string) => {
+    try {
+      await rpc.call('setEvidenceReview', [id, status, note]);
+      invalidateCache();
+      setRev(x => x + 1);
+    } catch (e) { say('Review failed: ' + (e as Error).message, true); }
+  };
+  const onExport = async (format: 'json' | 'csv') => {
+    try {
+      const content = await rpc.call<string>('exportEvidence', [format]);
+      const blob = new Blob([content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${ov.projectName || ov.fileName.replace(/\.\w+$/, '')}_evidence.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      say(`Exported ${a.download}`);
+    } catch (e) { say('Export failed: ' + (e as Error).message, true); }
+  };
+  return (
+    <div className="view">
+      <EvidenceView items={r.data.items} summary={r.data.summary} onNavigate={navigate} onReview={onReview} onExport={onExport} />
     </div>
   );
 }
