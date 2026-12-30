@@ -13,6 +13,11 @@ import { runSemanticBenchmark } from '../src/core/benchmark/runner';
 import { PCodeSimulator } from '../src/core/tracing/simulator';
 import type { PCodeProc } from '../src/core/pcode/pcode';
 import { SNAPSHOT_SCHEMA_VERSION, decodeSnapshot, encodeSnapshot, migrateSnapshot, sha256Hex, verifyBinaryMatch, type AnalysisProjectSnapshot } from '../src/core/database/schema';
+import { buildProjectGraph } from '../src/core/graph/projectGraph';
+import { listUnifiedResources } from '../src/core/resources/explorer';
+import type { Image } from '../src/core/pe/pe';
+import type { Analysis } from '../src/core/analysis/analysis';
+import type { ParsedForm } from '../src/core/vb/forms';
 import type { FormControl } from '../src/core/vb/forms';
 import type { VBObject, VBProject } from '../src/core/vb/structures';
 
@@ -229,6 +234,39 @@ ok('persistent analysis snapshot: SHA-256, gzip .vblens round-trip, migration, a
   assert.equal(verifyBinaryMatch(restored, '0'.repeat(64)).matches, false);
   const migrated = migrateSnapshot({ binary: { fileName: 'old.exe', sha256: 'a'.repeat(64) } });
   assert.equal(migrated.schemaVersion, SNAPSHOT_SCHEMA_VERSION);
+});
+
+ok('project intelligence graph & unified resource explorer build typed edges and validate bounds', () => {
+  const fakeImg = {
+    imageBase: 0x400000,
+    bytes: new Uint8Array(256),
+    imports: [{ dll: 'MSVBVM60.DLL', name: 'ThunRTMain', ordinal: null, iatVA: 0x402000 }],
+    resources: [{ type: 'MANIFEST', name: '1', lang: 1033, rva: 0x10, size: 16 }, { type: 'RCDATA', name: 'BAD', lang: 1033, rva: 0x99999, size: 100 }],
+    offsetOf: (va: number) => (va >= 0x400000 && va < 0x400100 ? va - 0x400000 : -1),
+  } as unknown as Image;
+  const fakeProj = {
+    projectName: 'App',
+    objects: [{ index: 0, name: 'Form1', kind: 'Form', infoVA: 0x401000, formDataVA: 0x400020, controls: [], methods: [], pcodeMethodCount: 0 }],
+    components: [],
+    declares: [{ index: 0, lib: 'user32', func: 'MessageBoxA', va: 0x401500, entryVA: 0x401510, type: 0 }],
+  } as unknown as VBProject;
+  const f1 = { va: 0x401100, end: 0x401120, name: 'Form_Load', fullName: 'Form1.Form_Load', kind: 'event', obj: 0, argBytes: 0, aliases: [] };
+  const f2 = { va: 0x401200, end: 0x401220, name: 'Helper', fullName: 'Form1.Helper', kind: 'proc', obj: 0, argBytes: 0, aliases: [] };
+  const fakeAn = {
+    funcs: [f1, f2],
+    funcByVA: new Map([[f1.va, f1], [f2.va, f2]]),
+    xrefs: new Map([[0x401510, [{ from: 0x401110, kind: 'call', func: f1.va }]]]),
+  } as unknown as Analysis;
+  const forms = new Map<number, ParsedForm>();
+  const g = buildProjectGraph(fakeImg, fakeProj, fakeAn, forms);
+  assert.ok(g.edges.some(e => e.kind === 'IMPORTS' && e.to === 'api:user32!MessageBoxA'));
+  assert.equal(g.nodes.find(n => n.id === `proc:${f2.va}`)?.unreachableCandidate, true);
+  assert.equal(g.nodes.find(n => n.id === `proc:${f1.va}`)?.unreachableCandidate, undefined);
+
+  const res = listUnifiedResources(fakeImg, fakeProj, forms);
+  assert.equal(res.length, 2);
+  assert.equal(res[0].valid, true);
+  assert.equal(res[1].valid, false);
 });
 
 console.log(`\n${n} checks passed`);

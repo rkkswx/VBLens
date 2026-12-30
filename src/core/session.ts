@@ -18,6 +18,8 @@ import { registerTypeLib } from './data/vbclasses';
 import { probeString } from './analysis/analysis';
 import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
 import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
+import { buildProjectGraph, type ProjectGraph } from './graph/projectGraph';
+import { getUnifiedResourcePayload, listUnifiedResources, type ResourcePreviewPayload, type UnifiedResourceItem } from './resources/explorer';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   decodeSnapshot,
@@ -245,6 +247,8 @@ export class Session {
     out.push({ id: 'strings', label: 'Strings', kind: 'strings', badge: String(this.an.strings.size) });
     out.push({ id: 'imports', label: 'Imports', kind: 'imports', badge: String(this.img.imports.length) });
     out.push({ id: 'evidence', label: 'Evidence', kind: 'evidence' });
+    out.push({ id: 'pgraph', label: 'Project Graph', kind: 'pgraph' });
+    out.push({ id: 'resources', label: 'Resources', kind: 'resources', badge: String(this.img.resources.length + [...this.forms.values()].reduce((s, f) => s + f.controls.reduce((a, c) => a + c.pictures.length, 0), 0)) });
     if (this.pcode.size > 0) out.push({ id: 'tracer', label: 'P-Code Tracer', kind: 'tracer', badge: String(this.pcode.size) });
     out.push({ id: 'hex', label: 'Hex view', kind: 'hex' });
     return out;
@@ -734,6 +738,19 @@ export class Session {
       projectName: this.project.projectName,
       compileMode: this.project.isPCode ? 'P-Code' : 'Native x86',
     });
+  }
+
+  // --- project intelligence graph & unified resource explorer -----------------------------
+  projectGraph(): ProjectGraph {
+    return buildProjectGraph(this.img, this.project, this.an, this.forms);
+  }
+
+  resources(): UnifiedResourceItem[] {
+    return listUnifiedResources(this.img, this.project, this.forms);
+  }
+
+  resourcePayload(id: string): ResourcePreviewPayload | undefined {
+    return getUnifiedResourcePayload(this.img, this.project, this.forms, id);
   }
 
   // --- persistent analysis database snapshots ---------------------------------------------

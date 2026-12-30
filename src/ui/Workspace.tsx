@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Loaded } from './App';
-import type { CodeDoc, DisasmRow, EvidenceItem, EvidenceSummary, FormControlView, FormView, FuncInfo, GraphData, SearchResult, Tab, TreeNode, ValidationStatus } from './types';
+import type { CodeDoc, DisasmRow, EvidenceItem, EvidenceSummary, FormControlView, FormView, FuncInfo, GraphData, ProjectGraph, SearchResult, Tab, TreeNode, UnifiedResourceItem, ValidationStatus } from './types';
 import { rpc, useRpc, invalidateCache } from './rpc';
 import { saveTypeLib, clearTypeLibs } from './tlbstore';
 import { loadProjectSnapshot, saveProjectSnapshot } from './projectStore';
@@ -16,6 +16,8 @@ import { DataTable, GrepView, GrepHit, hex8 } from './views/Tables';
 import { FormDesigner, findControl } from './views/FormDesigner';
 import { EvidenceView } from './views/EvidenceView';
 import { PCodeTracerView } from './views/PCodeTracerView';
+import { ProjectGraphView } from './views/ProjectGraphView';
+import { ResourceExplorerView } from './views/ResourceExplorerView';
 import { ProcInspector, ControlInspector, FileInspector } from './Inspector';
 import { copyText, store, vbIdentifierError } from './util';
 import { Palette, Prompt, XrefsDialog, XrefItem, ContextMenu, MenuItem, Peek, PeekData, Toast, Command } from './Overlays';
@@ -30,7 +32,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -538,6 +540,8 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'imp', label: 'Show imports', run: () => openSingle('imports') },
     { id: 'dec', label: 'Show API declares', run: () => openSingle('declares') },
     { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
+    { id: 'pgrp', label: 'Show project intelligence graph', run: () => openSingle('pgraph') },
+    { id: 'rsrc', label: 'Show unified resource explorer', run: () => openSingle('resources') },
     { id: 'trc', label: 'Open P-Code tracer simulator', run: () => openSingle('tracer') },
     { id: 'saveproj', label: 'Save analysis project (.vblens)', run: saveProjectFile },
     { id: 'loadproj', label: 'Load analysis project (.vblens)', run: loadProjectFile },
@@ -738,7 +742,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
             // every open tab stays mounted (hidden when inactive) so scroll position, view and
             // selection survive switching tabs
             <div key={t.id} className={'tabpane' + (t.id === activeId ? '' : ' hidden')}>
-              <TabPane tab={t} hidden={t.id !== activeId} ov={ov} gen={gen} updTab={updTab} navigate={navigate} openProc={openProc} openSingle={openSingle}
+              <TabPane tab={t} hidden={t.id !== activeId} ov={ov} gen={gen} updTab={updTab} navigate={navigate} openProc={openProc} openObject={openObject} openSingle={openSingle}
                 makeResolver={makeResolver} onPeek={onPeek} codeContext={codeContext} showXrefs={showXrefs} rename={rename} say={say} tlb={openTlb} nameOf={nameOf} menu={openMenu} />
             </div>
           ))}
@@ -790,6 +794,7 @@ interface BodyProps {
   updTab: (id: string, p: Partial<Tab>) => void;
   navigate: (va: number, newTab?: boolean) => void;
   openProc: (fva: number, focus?: number, o?: { pin?: boolean; view?: string }) => void;
+  openObject: (obj: number, o?: { view?: string; sel?: string; pin?: boolean }) => void;
   openSingle: (k: string, focus?: number) => void;
   makeResolver: (obj?: number) => (n: string) => number | undefined;
   onPeek: (va: number | undefined, x: number, y: number) => void;
@@ -817,6 +822,8 @@ function TabBody(p: BodyProps) {
     case 'declares': return <DeclaresBody {...p} />;
     case 'components': return <ComponentsBody {...p} />;
     case 'evidence': return <EvidenceBody {...p} />;
+    case 'pgraph': return <ProjectGraphBody {...p} />;
+    case 'resources': return <ResourcesBody {...p} />;
     case 'tracer': return <div className="view"><PCodeTracerView fileName={p.ov.fileName} say={p.say} /></div>;
     case 'hex': return <HexBody {...p} />;
     case 'grep': return <GrepBody {...p} />;
@@ -1041,6 +1048,27 @@ function EvidenceBody({ gen, navigate, ov, say }: BodyProps) {
   return (
     <div className="view">
       <EvidenceView items={r.data.items} summary={r.data.summary} onNavigate={navigate} onReview={onReview} onExport={onExport} />
+    </div>
+  );
+}
+
+function ProjectGraphBody({ gen, navigate, openObject }: BodyProps) {
+  const r = useRpc<ProjectGraph>('projectGraph', [], gen);
+  if (!r.data) return <Loading err={r.error} />;
+  return <div className="view"><ProjectGraphView graph={r.data} onNavigateVA={navigate} onOpenObject={obj => openObject(obj, { pin: true })} /></div>;
+}
+
+function ResourcesBody({ gen, openObject, openSingle, say }: BodyProps) {
+  const r = useRpc<UnifiedResourceItem[]>('resources', [], gen);
+  if (!r.data) return <Loading err={r.error} />;
+  return (
+    <div className="view">
+      <ResourceExplorerView
+        items={r.data}
+        onOpenFormControl={(obj, sel) => openObject(obj, { view: 'designer', sel, pin: true })}
+        onOpenHex={va => openSingle('hex', va)}
+        say={say}
+      />
     </div>
   );
 }
