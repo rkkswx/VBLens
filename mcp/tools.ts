@@ -9,6 +9,7 @@ import * as z from 'zod/v4';
 import type { CodeDoc, DisasmRow, FormControlView } from '../src/core/session';
 import type { Func } from '../src/core/analysis/analysis';
 import { vbIdentifierError } from '../src/core/vbident';
+import { compareDiffSnapshots } from '../src/core/diff/binaryDiff';
 import {
   CHARACTER_LIMIT, Loaded, ToolError, ToolReply, applyComment, applyRename, checkWritableDir, closeFile, currentFileId, events,
   getLoaded, hex8, listLoaded, loadTypeLibFile, oneLine, openFile, pageData, pageFooter, paginate, parseAddress, reply,
@@ -869,5 +870,226 @@ view="frm": the reconstructed .frm definition text, paginated by line.`,
       ...(written.length > src.length ? [`Resources: ${written.length - src.length} pictures/icons under resources${path.sep}`] : []),
     ].join('\n');
     return { content: [{ type: 'text', text }] };
+  }));
+
+  // ---------- Phase 6: Provenance, P-Code Tracing, Project Graph, Resources, Diff & Reports ----------
+
+  server.registerTool('vb_get_evidence', {
+    title: 'Get structured binary evidence & provenance',
+    description: 'Return evidence records distinguishing confirmed binary facts (EXACT) from RECONSTRUCTED, INFERRED, APPROXIMATE, and UNRESOLVED items, with deterministic rule IDs and analyst review status.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      confidence: z.enum(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN']).optional(),
+      status: z.enum(['EXACT', 'RECONSTRUCTED', 'INFERRED', 'APPROXIMATE', 'UNRESOLVED']).optional(),
+      evidence_type: z.string().max(40).optional(),
+      validation_status: z.enum(['UNREVIEWED', 'VERIFIED', 'CORRECTED', 'DISPUTED']).optional(),
+      query: z.string().max(200).optional(),
+      offset: offsetArg('evidence items'),
+      limit: limitArg(50, 500, 'evidence items'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('collecting evidence', ({ file, confidence, status, evidence_type, validation_status, query, offset, limit, response_format }) => {
+    const l = getLoaded(file);
+    const { items, summary } = l.session.evidence();
+    const ql = query?.trim().toLowerCase();
+    const filtered = items.filter(it => {
+      if (confidence && it.confidence_level !== confidence) return false;
+      if (status && it.reconstruction_status !== status) return false;
+      if (evidence_type && it.evidence_type !== evidence_type) return false;
+      if (validation_status && it.validation_status !== validation_status) return false;
+      if (ql && !it.entity_name.toLowerCase().includes(ql) && !it.evidence_description.toLowerCase().includes(ql) && !it.rule_id.toLowerCase().includes(ql)) return false;
+      return true;
+    });
+    return paginate(filtered, offset, limit, response_format, page => {
+      const lines = [
+        `Evidence summary: total=${summary.total} (EXACT=${summary.byStatus.EXACT}, RECONSTRUCTED=${summary.byStatus.RECONSTRUCTED}, INFERRED=${summary.byStatus.INFERRED}, APPROXIMATE=${summary.byStatus.APPROXIMATE}, UNRESOLVED=${summary.byStatus.UNRESOLVED})`,
+        ...page.items.map(it => `${hex8(it.source_address)}  [${it.confidence_level}/${it.reconstruction_status}/${it.rule_id}] ${it.entity_name} — ${oneLine(it.evidence_description, 140)}`),
+        pageFooter(page, 'Evidence'),
+      ].filter(Boolean);
+      return { text: lines.join('\n'), data: { summary, ...pageData(page, 'items', page.items) } };
+    });
+  }));
+
+  server.registerTool('vb_get_review_items', {
+    title: 'Get priority analyst review items',
+    description: 'List items that require analyst review because they are UNRESOLVED, INFERRED, APPROXIMATE, or DISPUTED, separating heuristic/incomplete artifacts from confirmed binary facts.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      offset: offsetArg('review items'),
+      limit: limitArg(50, 500, 'review items'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('listing review items', ({ file, offset, limit, response_format }) => {
+    const l = getLoaded(file);
+    const { items } = l.session.evidence();
+    const review = items.filter(i => i.reconstruction_status === 'UNRESOLVED' || i.reconstruction_status === 'INFERRED' || i.reconstruction_status === 'APPROXIMATE' || i.validation_status === 'DISPUTED');
+    return paginate(review, offset, limit, response_format, page => {
+      const lines = [
+        `Review items: ${review.length} needing verification`,
+        ...page.items.map(it => `${hex8(it.source_address)}  [${it.reconstruction_status}/${it.confidence_level}/${it.validation_status}] ${it.entity_name} (${it.rule_id}) — ${oneLine(it.evidence_description, 120)}`),
+        pageFooter(page, 'Review items'),
+      ].filter(Boolean);
+      return { text: lines.join('\n'), data: pageData(page, 'review_items', page.items) };
+    });
+  }));
+
+  server.registerTool('vb_trace_pcode', {
+    title: 'Trace a P-Code procedure safely in the internal VM',
+    description: 'Run the internal P-Code tracing simulator on a P-Code procedure (start, step into, step over, continue, or reset) without ever executing the target executable. External runtime calls use explicit stubs and unsupported opcodes are reported explicitly.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      procedure: ProcArg.optional().describe('Required when mode="start"; optional when stepping an active trace session'),
+      mode: z.enum(['start', 'into', 'over', 'continue', 'reset']).default('start'),
+      max_steps: z.number().int().min(1).max(20000).default(2000),
+      breakpoints: z.array(AddrArg).max(50).optional(),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('tracing P-Code', ({ file, procedure, mode, max_steps, breakpoints, response_format }) => {
+    const l = getLoaded(file);
+    let state;
+    if (mode === 'start') {
+      if (!procedure) throw new ToolError('Pass procedure when mode="start".');
+      const f = resolveProc(l, procedure);
+      const bps = (breakpoints ?? []).map(a => parseAddress(a)).filter((v): v is number => v !== undefined);
+      state = l.session.traceStart(f.va, { maxSteps: max_steps, breakpoints: bps });
+    } else {
+      state = l.session.traceStep(mode);
+    }
+    const text = [
+      `P-Code Trace [${state.status}] ${state.procName} @ ${hex8(state.currentVA)} (step ${state.stepCount}/${state.maxSteps})`,
+      `Stack (${state.stack.length}): ${state.stack.slice(-6).map(v => `${v.kind}:${v.value ?? v.label ?? ''}`).join(', ') || '(empty)'}`,
+      `Locals (${Object.keys(state.locals).length}): ${Object.entries(state.locals).slice(0, 10).map(([k, v]) => `${k}=${v.value ?? v.label ?? v.kind}`).join(', ') || '(none)'}`,
+      ...(state.unsupportedOpcodes.length ? [`Unsupported opcodes: ${state.unsupportedOpcodes.join(', ')}`] : []),
+      ...(state.history.slice(-8).map(h => `  #${h.step} ${hex8(h.va)} ${h.mn} ${h.ops}${h.note ? ' ; ' + h.note : ''}`)),
+    ].join('\n');
+    return reply(response_format, text, { provenance: 'SIMULATED_INTERNAL_VM', state });
+  }));
+
+  server.registerTool('vb_get_execution_state', {
+    title: 'Get current P-Code simulator execution state',
+    description: 'Return the current state of the active internal P-Code tracing session (status, instruction pointer, evaluation stack, locals, arguments, call stack, unsupported opcodes, and recent history).',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('reading execution state', ({ file, response_format }) => {
+    const l = getLoaded(file);
+    const state = l.session.traceState();
+    if (!state) throw new ToolError('No active P-Code trace session. Call vb_trace_pcode with mode="start" first.');
+    const text = `Status=${state.status} proc=${state.procName} va=${hex8(state.currentVA)} steps=${state.stepCount}/${state.maxSteps} stack=${state.stack.length} locals=${Object.keys(state.locals).length} unsupported=${state.unsupportedOpcodes.length}`;
+    return reply(response_format, text, { provenance: 'SIMULATED_INTERNAL_VM', state });
+  }));
+
+  server.registerTool('vb_get_project_graph', {
+    title: 'Get VB6 Project Intelligence Graph',
+    description: 'Return project-wide nodes (forms, modules, classes, procedures, events, controls, APIs, DLLs, OCX, resources) and typed evidence-backed edges, plus unreachable static procedure candidates.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      node_kind: z.string().max(30).optional(),
+      only_unreachable_candidates: z.boolean().default(false),
+      limit: limitArg(100, 1000, 'nodes'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('building project graph', ({ file, node_kind, only_unreachable_candidates, limit, response_format }) => {
+    const l = getLoaded(file);
+    const g = l.session.projectGraph();
+    const nodes = g.nodes.filter(n => (!node_kind || n.kind === node_kind) && (!only_unreachable_candidates || n.unreachableCandidate)).slice(0, limit);
+    const idSet = new Set(nodes.map(n => n.id));
+    const edges = g.edges.filter(e => idSet.has(e.from) || idSet.has(e.to)).slice(0, limit * 2);
+    const text = [
+      `Project Graph: ${g.summary.nodeCount} nodes, ${g.summary.edgeCount} edges, ${g.summary.unreachableCandidateCount} unreachable static candidates (may still be called dynamically)`,
+      ...nodes.slice(0, 60).map(n => `  [${n.kind}] ${n.label} (in=${n.inDegree}, out=${n.outDegree})${n.unreachableCandidate ? ' [0-static-callers]' : ''}`),
+    ].join('\n');
+    return reply(response_format, text, { summary: g.summary, nodes, edges });
+  }));
+
+  server.registerTool('vb_get_dependencies', {
+    title: 'Get binary dependencies (DLLs, Win32 APIs, ActiveX/OCX)',
+    description: 'Summarize PE DLL imports, VB ExternalTable API declares (distinguishing curated vs untyped signatures), and ActiveX/OCX component dependencies.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('collecting dependencies', ({ file, response_format }) => {
+    const l = getLoaded(file);
+    const ov = l.session.overview();
+    const dlls = [...new Set(l.session.img.imports.map(i => i.dll))];
+    const declares = l.session.project.declares.filter(d => d.lib && d.func).map(d => ({ lib: d.lib, func: d.func, provenance: 'EXACT_NAME_FROM_EXTERNAL_TABLE' }));
+    const ocx = ov.components;
+    const text = [
+      `PE Imported DLLs (${dlls.length}): ${dlls.join(', ') || '(none)'}`,
+      `ActiveX/OCX Components (${ocx.length}): ${ocx.map(c => c.file || c.progId || c.name).join(', ') || '(none)'}`,
+      `External API Declares (${declares.length}): ${declares.slice(0, 40).map(d => `${d.lib}!${d.func}`).join(', ')}${declares.length > 40 ? '…' : ''}`,
+    ].join('\n');
+    return reply(response_format, text, { provenance: 'EXACT_BINARY_METADATA', dlls, ocx, declares });
+  }));
+
+  server.registerTool('vb_get_resources', {
+    title: 'List unified PE .rsrc and Form .frx/.ctx resources',
+    description: 'List all PE resource directory entries and embedded form/control pictures with VA, file offset, size, MIME type, and bounds integrity validation (without returning raw binary blobs).',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      source: z.enum(['pe_rsrc', 'form_frx']).optional(),
+      only_invalid: z.boolean().default(false),
+      offset: offsetArg('resources'),
+      limit: limitArg(60, 500, 'resources'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('listing unified resources', ({ file, source, only_invalid, offset, limit, response_format }) => {
+    const l = getLoaded(file);
+    const all = l.session.resources().filter(r => (!source || r.source === source) && (!only_invalid || !r.valid));
+    return paginate(all, offset, limit, response_format, page => {
+      const lines = [
+        `Unified Resources: ${all.length} total (${all.filter(r => !r.valid).length} invalid bounds)`,
+        ...page.items.map(r => `[${r.source}] ${r.name} (${r.mime}, ${r.size} B, VA=${hex8(r.va)}, off=${r.fileOffset >= 0 ? hex8(r.fileOffset) : 'unmapped'})${r.valid ? '' : ' [INVALID: ' + r.diagnostic + ']'}`),
+        pageFooter(page, 'Resources'),
+      ].filter(Boolean);
+      return { text: lines.join('\n'), data: pageData(page, 'resources', page.items) };
+    });
+  }));
+
+  server.registerTool('vb_compare_binaries', {
+    title: 'Semantically compare two open VB5/VB6 executables',
+    description: 'Compare two open files by semantic identity (ignoring shifted addresses): reports added/removed/modified procedures, events, controls, dependencies, resources, and strings.',
+    inputSchema: z.strictObject({
+      base_file: FileArg.describe('Id of the baseline open file'),
+      target_file: z.string().min(1).max(300).describe('Id of the second open file to compare against'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('comparing binaries', ({ base_file, target_file, response_format }) => {
+    const base = getLoaded(base_file);
+    const target = getLoaded(target_file);
+    const diff = compareDiffSnapshots(base.session.diffSnapshot(), target.session.diffSnapshot());
+    const text = [
+      `Diff: ${diff.base.fileName} vs ${diff.target.fileName}${diff.identicalBinary ? ' (IDENTICAL SHA-256)' : ''}`,
+      `Procedures: +${diff.procedures.added.length} added, -${diff.procedures.removed.length} removed, ~${diff.procedures.modified.length} modified, ${diff.procedures.unchangedCount} unchanged`,
+      `Events: +${diff.events.added.length} / -${diff.events.removed.length} / ~${diff.events.modified.length}`,
+      `Controls: +${diff.controls.added.length} / -${diff.controls.removed.length} / ~${diff.controls.modified.length}`,
+      `Dependencies: +${diff.dependencies.added.length} / -${diff.dependencies.removed.length}`,
+      `Resources: +${diff.resources.added.length} / -${diff.resources.removed.length} / ~${diff.resources.modified.length}`,
+      `Strings: +${diff.strings.addedCount} / -${diff.strings.removedCount}`,
+    ].join('\n');
+    return reply(response_format, text, { ...diff });
+  }));
+
+  server.registerTool('vb_get_analysis_report', {
+    title: 'Generate verifiable static analysis report',
+    description: 'Generate an offline Markdown or standalone HTML static analysis report containing binary SHA-256, inventory, provenance breakdown (EXACT vs INFERRED/UNRESOLVED), and priority review items.',
+    inputSchema: z.strictObject({
+      file: FileArg,
+      format: z.enum(['markdown', 'html']).default('markdown'),
+    }),
+    annotations: READ,
+  }, guard('generating analysis report', ({ file, format }) => {
+    const l = getLoaded(file);
+    return { content: [{ type: 'text', text: l.session.analysisReport(format) }] };
   }));
 }
