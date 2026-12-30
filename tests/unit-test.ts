@@ -6,6 +6,9 @@ import { negate, printE, type E } from '../src/core/decompiler/ir';
 import { declareLocals, exprType, apiStruct } from '../src/core/decompiler/types';
 import { VB_CLASSES_BY_EVENT_GUID, VB_CLASSES_BY_NAME, INTERFACES_BY_GUID, lookupMember, BUNDLED_TYPELIBS } from '../src/core/data/vbclasses';
 import pcodeOpcodes from '../src/core/data/pcode-opcodes.json';
+import { buildFrmWithFrx, formatDeclareStatement, generateWin32ApiModule, resolveOcxHeader } from '../src/core/vb/reconstructor';
+import type { FormControl } from '../src/core/vb/forms';
+import type { VBObject, VBProject } from '../src/core/vb/structures';
 
 let n = 0;
 const ok = (name: string, fn: () => void) => { fn(); n++; console.log('ok ', name); };
@@ -102,6 +105,37 @@ ok('P-Code opcode table reflects visualbasic 0.7.2 sizes and formats', () => {
   assert.deepEqual(tables[4][0x96].slice(0, 3), [-1, 'OnGoto', '%L']);
   assert.deepEqual(tables[4][0xc3].slice(0, 3), [11, 'LitVarCy', '%a %4 %4']);
   assert.deepEqual(tables[4][0xc5].slice(0, 3), [11, 'LitVarDate', '%a %4 %4']);
+});
+
+ok('reconstructor builds binary .frx with valid picture/list offsets, Win32 APIs, and OCX headers', () => {
+  const bmp = new Uint8Array([0x42, 0x4d, 0x10, 0x00, 0x00, 0x00]);
+  const root: FormControl = {
+    name: 'Form1', typeCode: 13, className: 'VB.Form', cId: 0, offset: 0,
+    props: [{ name: 'Caption', value: '"Hello"' }, { name: 'Icon', value: '"(6 bytes)"' }],
+    pictures: [{ prop: 'Icon', mime: 'image/bmp', bytes: bmp, offset: 0 }],
+    children: [{
+      name: 'List1', typeCode: 8, className: 'VB.ListBox', cId: 1, offset: 0,
+      props: [{ name: 'List', value: '"Alpha", "Beta"' }],
+      pictures: [], children: [],
+    }],
+  };
+  const proj = { projectName: 'Proj1', components: [] } as unknown as VBProject;
+  const obj = { name: 'Form1' } as unknown as VBObject;
+  const res = buildFrmWithFrx(proj, obj, root, 'Form1.frx');
+  assert.ok(res.frx && res.frx.length > bmp.length + 12);
+  assert.match(res.frm, /Icon\s+=\s+"Form1\.frx":0000/);
+  assert.match(res.frm, /List\s+=\s+"Form1\.frx":0012/);
+  // Verify 'lt\0\0' signature at offset 4
+  assert.equal(res.frx[4], 0x6c);
+  assert.equal(res.frx[5], 0x74);
+
+  const decl = formatDeclareStatement({ lib: 'user32', func: 'SendMessageA' });
+  assert.equal(decl.vbName, 'SendMessage');
+  assert.match(decl.line, /Alias "SendMessageA" \(ByVal hwnd As Long/);
+  const mod = generateWin32ApiModule([{ lib: 'kernel32', func: 'Sleep' }, { lib: 'kernel32', func: 'Sleep' }]);
+  assert.equal(mod.match(/Declare Sub Sleep/g)?.length, 1);
+
+  assert.equal(resolveOcxHeader('MSComctlLib.ListView', 'Proj1')?.vbp, 'Object={831FDD16-0C5C-11D2-A9FC-0000F8754DA1}#2.0#0; MSCOMCTL.OCX');
 });
 
 console.log(`\n${n} checks passed`);

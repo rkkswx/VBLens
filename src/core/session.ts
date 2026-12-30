@@ -6,6 +6,7 @@ import { Image, hex } from './pe/pe';
 import { parseVBProject, VBProject, VBObject } from './vb/structures';
 import { analyze, Analysis, disassembleFunction, symbolName, funcContaining, Func } from './analysis/analysis';
 import { parseForm, ParsedForm, FormControl } from './vb/forms';
+import { buildFrmWithFrx, buildVb6ResFile, collectVbpObjectLines, generateWin32ApiModule, parsePeVersionInfo } from './vb/reconstructor';
 import { decompileNative, DecompileResult } from './decompiler/native';
 import { insnTokens, Tok } from './x86/format';
 import { zipSync, strToU8 } from 'fflate';
@@ -648,24 +649,37 @@ export class Session {
   exportZip(progress?: ProgressFn): Uint8Array {
     const files: Record<string, Uint8Array> = {};
     const p = this.project;
-    const vbp: string[] = ['Type=Exe'];
+    const vbp: string[] = [
+      'Type=Exe',
+      'Reference=*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#..\\WINDOWS\\system32\\stdole2.tlb#OLE Automation',
+    ];
     const ext: Record<string, string> = { Form: 'frm', MDIForm: 'frm', Module: 'bas', Class: 'cls', UserControl: 'ctl', PropertyPage: 'pag', UserDocument: 'dob', Designer: 'dsr' };
     const used = new Set<string>();
     const total = p.objects.length;
+    const formRoots: (FormControl | undefined)[] = [];
+
     p.objects.forEach((o, k) => {
-      progress?.(`Exporting ${o.name}`, k / total);
+      progress?.(`Exporting ${o.name}`, k / Math.max(1, total));
       const e = ext[o.kind] ?? 'txt';
       let fname = `${o.name}.${e}`;
       while (used.has(fname.toLowerCase())) fname = `_${fname}`;
       used.add(fname.toLowerCase());
+      const baseName = fname.replace(/\.[^.]+$/, '');
       const src = this.objectSource(o.index);
       const body = src.lines.map(l => (l.kind === 'label' ? l.text : '    '.repeat(Math.max(0, l.indent)) + l.text)).join('\r\n');
       let text = '';
       if (o.kind === 'Form' || o.kind === 'MDIForm' || o.kind === 'UserControl') {
         const pf = this.forms.get(o.index);
-        text = (pf?.frm ? pf.frm.replace(/Attribute VB_Name = .*\r\n/, '') : `VERSION 5.00\r\nBegin VB.Form ${o.name}\r\nEnd`) + '\r\n' + body.replace(/^Attribute VB_Name = .*\r\n/, `Attribute VB_Name = "${o.name}"\r\n`);
+        formRoots.push(pf?.root);
+        const binExt = o.kind === 'UserControl' ? 'ctx' : 'frx';
+        const res = pf?.root ? buildFrmWithFrx(p, o, pf.root, `${baseName}.${binExt}`) : undefined;
+        if (res?.frx && res.frxFileName) {
+          files[res.frxFileName] = res.frx;
+        }
+        const frmHeader = res?.frm ?? pf?.frm ?? `VERSION 5.00\r\nBegin VB.Form ${o.name}\r\nEnd`;
+        text = frmHeader.replace(/Attribute VB_Name = .*\r\n/, '') + '\r\n' + body.replace(/^Attribute VB_Name = .*\r\n/, `Attribute VB_Name = "${o.name}"\r\n`);
         vbp.push(o.kind === 'UserControl' ? `UserControl=${fname}` : `Form=${fname}`);
-        // pictures
+        // Also export raw embedded pictures under resources/ for quick inspection
         if (pf) for (const c of pf.controls) c.pictures.forEach((pic, n) => {
           const extn = pic.mime.split('/')[1]?.replace('x-icon', 'ico').replace('jpeg', 'jpg') ?? 'bin';
           files[`resources/${o.name}/${c.name}${c.arrayIndex !== undefined ? '_' + c.arrayIndex : ''}_${pic.prop}${n ? n : ''}.${extn}`] = pic.bytes.slice();
@@ -679,15 +693,49 @@ export class Session {
       }
       files[fname] = strToU8(text);
     });
-    for (const c of p.components) if (c.guid && c.file) vbp.push(`Object=${c.guid}#1.0#0; ${c.file}`);
+
+    // Generate typed Win32 API Declare module when external declares exist
+    if (p.declares.some(d => d.lib && d.func)) {
+      let apiFile = 'modWin32Api.bas';
+      while (used.has(apiFile.toLowerCase())) apiFile = `_${apiFile}`;
+      used.add(apiFile.toLowerCase());
+      files[apiFile] = strToU8(generateWin32ApiModule(p.declares));
+      vbp.push(`Module=modWin32Api; ${apiFile}`);
+    }
+
+    // ActiveX/OCX Object= lines (with canonical TypeLib versions)
+    for (const objLine of collectVbpObjectLines(p, formRoots)) vbp.push(objLine);
+
+    // Custom PE resources (.res) and manifest
+    const projName = p.projectName || 'Project1';
+    const resBytes = buildVb6ResFile(this.img);
+    if (resBytes && resBytes.length > 0) {
+      const resName = `${projName}.res`;
+      files[resName] = resBytes;
+      vbp.push(`ResFile32="${resName}"`);
+    }
+    const manifest = this.img.resources.find(r => r.type === 'MANIFEST' && r.size > 0);
+    if (manifest) {
+      files['resources/pe/manifest.xml'] = this.img.slice(this.img.imageBase + manifest.rva, manifest.size).slice();
+    }
+
     vbp.push(`Startup="${p.subMainVA ? 'Sub Main' : (p.objects.find(o => o.kind === 'Form' || o.kind === 'MDIForm')?.name ?? '')}"`);
-    vbp.push(`ExeName32="${p.projectExeName}.exe"`, `Name="${p.projectName}"`);
+    vbp.push(`ExeName32="${(p.projectExeName?.trim() || projName).replace(/\.exe$/i, '')}.exe"`, `Name="${projName}"`);
     if (p.projectDescription) vbp.push(`Description="${p.projectDescription}"`);
+
+    // PE VersionInfo metadata
+    const ver = parsePeVersionInfo(this.img);
+    if (ver) {
+      vbp.push(`MajorVer=${ver.major}`, `MinorVer=${ver.minor}`, `RevisionVer=${ver.revision}`);
+      if (ver.companyName) vbp.push(`VersionCompanyName="${ver.companyName.replace(/"/g, '""')}"`);
+      if (ver.fileDescription) vbp.push(`VersionFileDescription="${ver.fileDescription.replace(/"/g, '""')}"`);
+      if (ver.legalCopyright) vbp.push(`VersionLegalCopyright="${ver.legalCopyright.replace(/"/g, '""')}"`);
+      if (ver.productName) vbp.push(`VersionProductName="${ver.productName.replace(/"/g, '""')}"`);
+    }
+
     vbp.push(`CompilationType=${p.isPCode ? -1 : 0}`);
-    files[`${p.projectName || 'Project1'}.vbp`] = strToU8(vbp.join('\r\n'));
-    const decl = p.declares.filter(d => d.func).map(d => `Public Declare Function ${d.func} Lib "${d.lib}" ()`).join('\r\n');
-    files['API_Declares.txt'] = strToU8(`' API declares found in the executable (signatures are not stored in the binary)\r\n${decl}`);
-    files['README.txt'] = strToU8(`Decompiled with VBLens from ${this.name}\r\nThe output is a reconstruction for analysis purposes and will usually not recompile as-is.\r\n`);
+    files[`${projName}.vbp`] = strToU8(vbp.join('\r\n') + '\r\n');
+    files['README.txt'] = strToU8(`Decompiled with VBLens from ${this.name}\r\nIncludes VB6 .vbp, .frm/.frx, .ctl/.ctx, .bas/.cls, Win32 API declares, and PE resources.\r\n`);
     return zipSync(files, { level: 6 });
   }
 }
