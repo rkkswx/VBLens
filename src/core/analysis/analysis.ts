@@ -327,7 +327,18 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
       const gain = (x: number, m: number) => {
         const h = scores[x];
         const own = h.get(cands[m].index) ?? 0;
-        return Math.min(own, 8);
+        // Sub Main strongly prefers a module named *Main* (e.g. mAVMain, modMain)
+        const mainBonus = run[x].kind === 'main' && /main/i.test(cands[m].name) ? 10 : 0;
+        return Math.min(own, 8) + mainBonus;
+      };
+      // Penalize skipping modules that declare methods so modules with few own globals
+      // (like mAVMain, mAVWindows, mAVFile) are not starved to 0 functions when enough functions exist.
+      const skipPenalty = (fromM: number, toM: number) => {
+        let p = 0;
+        for (let u = fromM + 1; u < toM; u++) {
+          if (cands[u].methodCount > 0) p += 2.5;
+        }
+        return p;
       };
       // state: dp[m][c] = best score with current function in module m as its c-th procedure
       type Cell = { v: number; pm: number; pc: number };
@@ -335,18 +346,26 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
       const hist: Cell[][][] = [];
       let prev: Cell[][] = cands.map((_, m) => {
         const row = new Array(cap[m] + 2).fill(NEG) as Cell[];
-        row[1] = { v: gain(0, m) - m * 0.01, pm: -1, pc: -1 };
+        row[1] = { v: gain(0, m) - skipPenalty(-1, m) - m * 0.01, pm: -1, pc: -1 };
         return row;
       });
       hist.push(prev);
       for (let x = 1; x < n; x++) {
         const curr: Cell[][] = cands.map((_, m) => new Array(cap[m] + 2).fill(NEG) as Cell[]);
-        // best over modules < m (any count) for "start new module"
-        let bestBefore: Cell = NEG;
         for (let m = 0; m < k; m++) {
           const g = gain(x, m);
-          // start new module m
-          if (bestBefore.v > -Infinity) curr[m][1] = { v: bestBefore.v + g, pm: bestBefore.pm, pc: bestBefore.pc };
+          // start new module m from any earlier module pm < m (applying skip penalty for skipped modules)
+          let bestStart: Cell = NEG;
+          for (let pm = 0; pm < m; pm++) {
+            const pen = skipPenalty(pm, m);
+            for (let pc = 1; pc <= cap[pm] + 1; pc++) {
+              const pv = prev[pm][pc];
+              if (pv.v === -Infinity) continue;
+              const candV = pv.v + g - pen;
+              if (candV > bestStart.v) bestStart = { v: candV, pm, pc };
+            }
+          }
+          if (bestStart.v > -Infinity) curr[m][1] = bestStart;
           // continue module m
           for (let c = 1; c <= cap[m]; c++) {
             const pv = prev[m][c];
@@ -361,14 +380,20 @@ function attributeModules(an: Analysis, objRange: Map<number, { min: number; max
             const v = over2.v + g - 6;
             if (v > curr[m][cap[m] + 1].v) curr[m][cap[m] + 1] = { v, pm: m, pc: cap[m] + 1 };
           }
-          for (let c = 1; c <= cap[m] + 1; c++) if (prev[m][c].v > bestBefore.v) bestBefore = { v: prev[m][c].v, pm: m, pc: c };
         }
         hist.push(curr);
         prev = curr;
       }
-      // backtrack
+      // backtrack (also penalizing trailing skipped modules at the end of the run)
       let bm = 0, bc = 1, bv = -Infinity;
-      for (let m = 0; m < k; m++) for (let c = 1; c <= cap[m] + 1; c++) if (prev[m][c].v > bv) { bv = prev[m][c].v; bm = m; bc = c; }
+      for (let m = 0; m < k; m++) {
+        const endPen = skipPenalty(m, k);
+        for (let c = 1; c <= cap[m] + 1; c++) {
+          if (prev[m][c].v === -Infinity) continue;
+          const v = prev[m][c].v - endPen;
+          if (v > bv) { bv = v; bm = m; bc = c; }
+        }
+      }
       for (let x = n - 1; x >= 0; x--) {
         assign(run[x], cands[bm], true);
         const cell = hist[x][bm][bc];
