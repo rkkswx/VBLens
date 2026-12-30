@@ -16,7 +16,7 @@ import type { DecompileResult, Line } from '../decompiler/native';
 import { C, E, RAW, S, V, printE, negate } from '../decompiler/ir';
 import { structureLinear, LItem } from './structure';
 import { vbRuntimeName } from '../decompiler/runtime';
-import { VB_CLASSES_BY_NAME } from '../data/vbclasses';
+import { VB_CLASSES_BY_NAME, INTERFACES_BY_GUID, lookupMember } from '../data/vbclasses';
 import table from '../data/pcode-opcodes.json';
 
 type OpInfo = [number, string, string, number, number, string, number]; // size, mnemonic, format, pops, pushes, category, fpuPush
@@ -263,6 +263,35 @@ const BIN: [RegExp, string][] = [
 
 interface SVal { e: E; n: number } // value and its size in stack slots
 
+const ERR_OBJECT_GUID = '{A4C466B8-499F-101B-BB78-00AA00383CBB}';
+const ERR_OBJECT_MEMBERS: Record<number, { name: string; kind: 'get' | 'let' | 'method' }> = {
+  0x1c: { name: 'Number', kind: 'get' },
+  0x20: { name: 'Number', kind: 'let' },
+  0x24: { name: 'Source', kind: 'get' },
+  0x28: { name: 'Source', kind: 'let' },
+  0x2c: { name: 'Description', kind: 'get' },
+  0x30: { name: 'Description', kind: 'let' },
+  0x34: { name: 'HelpFile', kind: 'get' },
+  0x38: { name: 'HelpFile', kind: 'let' },
+  0x3c: { name: 'HelpContext', kind: 'get' },
+  0x40: { name: 'HelpContext', kind: 'let' },
+  0x44: { name: 'Raise', kind: 'method' },
+  0x48: { name: 'Clear', kind: 'method' },
+  0x4c: { name: 'LastDllError', kind: 'get' },
+};
+
+const DEST_FIRST_RTC = new Set([
+  'rtcMidCharVar', 'rtcMidVar', 'rtcLeftCharVar', 'rtcLeftVar', 'rtcRightCharVar', 'rtcRightVar',
+  'rtcTrimVar', 'rtcLeftTrimVar', 'rtcRightTrimVar', 'rtcUpperCaseVar', 'rtcLowerCaseVar',
+  'rtcSpaceVar', 'rtcStringVar', 'rtcVarFromFormatVar', 'rtcFormatNumber', 'rtcFormatCurrency',
+  'rtcFormatDateTime', 'rtcFormatPercent', 'rtcSplit', 'rtcFilter', 'rtcStrConvVar', 'rtcStrConvVar2',
+  'rtcInputBox', 'rtcCurrentDir', 'rtcEnvironVar', 'rtcCommandVar', 'rtcHexVarFromVar', 'rtcOctVarFromVar',
+  'rtcAbsVar', 'rtcFixVar', 'rtcIntVar', 'rtcRound', 'rtcImmediateIf', 'rtcChoose', 'rtcDateAdd', 'rtcDateDiff',
+  'rtcDatePart', 'rtcPackDate', 'rtcPackTime', 'rtcGetDateValue', 'rtcGetTimeValue', 'rtcGetPresentDate',
+  'rtcGetDateVar', 'rtcGetTimeVar', 'rtcVarBstrFromAnsi', 'rtcVarBstrFromChar', 'rtcVarStrFromVar',
+  'rtcCreateObject', 'rtcCreateObject2', 'rtcGetObject', 'rtcCallByName', 'rtcFileDateTime', 'rtcLenCharVar', 'rtcLenVar',
+]);
+
 export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis, p: PCodeProc, procs?: Map<number, PCodeProc>): DecompileResult {
   const items: LItem[] = [];
   const stack: SVal[] = [];
@@ -273,7 +302,21 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
   const byRtmi = new Map<number, PCodeProc>();
   for (const q of procs?.values() ?? []) byRtmi.set(q.rtmi, q);
   const targets = new Set<number>();
-  for (const i of p.insns) for (const o of i.ops) if (o.k === 'l') targets.add(o.v);
+  const freedVars = new Set<string>();
+  for (const i of p.insns) {
+    for (const o of i.ops) if (o.k === 'l') targets.add(o.v);
+    if (/^FFree/.test(i.mn)) {
+      for (const o of i.ops) if (o.k === 'a') freedVars.add(o.text);
+    }
+  }
+  // Track temporary compiler slots (freed via FFree*) so we can inline Err(), Screen, literals, and concat temps
+  const tempAlias = new Map<string, E>();
+  const objTypes = new Map<string, string>();
+  const resolveAlias = (e: E): E => {
+    const u = deAddr(e);
+    if (u.k === 'v' && tempAlias.has(u.n)) return tempAlias.get(u.n)!;
+    return u;
+  };
   // event handlers: typed parameter names from the control's event interface
   const argNames = new Map<number, string>();
   if (p.kind === 'event' && obj) {
@@ -349,8 +392,19 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
     try {
       // ---- literals
       if (/^Lit(I2|I4|UI1|I1|Bool)\b|^LitI2_Byte|^LitI2FP|^LitI4FP|^LitI2$|^LitI4$/.test(mn)) { const v = o0 ? (o0.k === '1' ? (mn === 'LitI2_Byte' ? (o0.v << 24) >> 24 : o0.v) : o0.v) : 0; push(C(v)); continue; }
-      if (/^LitVar(I2|I4|UI1)/.test(mn)) { push(C(o1?.v ?? o0?.v ?? 0)); continue; }
-      if (/^Lit(Var)?Str/.test(mn)) { const so = i.ops.find(o => o.k === 's'); push(so && so.text.startsWith('"') ? S(JSON.parse(so.text)) : RAW(so?.text ?? '""')); continue; }
+      if (/^LitVar(I2|I4|UI1)/.test(mn)) {
+        const val = C(o1?.v ?? o0?.v ?? 0);
+        if (o0?.k === 'a' && freedVars.has(o0.text)) tempAlias.set(o0.text, val);
+        push(val);
+        continue;
+      }
+      if (/^Lit(Var)?Str/.test(mn)) {
+        const so = i.ops.find(o => o.k === 's');
+        const val = so && so.text.startsWith('"') ? S(JSON.parse(so.text)) : RAW(so?.text ?? '""');
+        if (mn === 'LitVarStr' && o0?.k === 'a' && freedVars.has(o0.text)) tempAlias.set(o0.text, val);
+        push(val);
+        continue;
+      }
       if (mn === 'LitNothing') { push(RAW('Nothing')); continue; }
       if (/^LitVar_?(Null|Empty|Missing|TRUE|FALSE)/i.test(mn)) { const w = mn.replace(/^LitVar_?/, ''); push(w === 'Missing' ? { k: 'missing' } : /true/i.test(w) ? RAW('True') : /false/i.test(w) ? RAW('False') : RAW(w)); continue; }
       if (/^LitR8|^LitR4|^LitDate/.test(mn) && i.ops.length && i.ops.every(o => o.k === '4')) {
@@ -373,10 +427,29 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (/^(FSt|ISt)(FPR4|FPR8)/.test(mn)) { stmt(`${fname(o0)} = ${printE(fpop())}`, i.va); continue; }
       if (/^FSt|^ISt|^FMove/.test(mn)) {
         const noPop = /NoPop/.test(mn);
-        const v = noPop ? (stack[stack.length - 1]?.e ?? RAW('?')) : pop();
+        const v = resolveAlias(noPop ? (stack[stack.length - 1]?.e ?? RAW('?')) : pop());
+        const dstName = fname(o0);
+        const isTemp = o0?.k === 'a' && freedVars.has(o0.text) && dstName !== p.name;
+        if (noPop && isTemp) {
+          // Compiler GC temp (e.g. FStStrNoPop var_E0 before FFreeStr): keep expression on stack without emitting noise
+          tempAlias.set(dstName, v);
+          pendingSet = false;
+          continue;
+        }
+        if (isTemp && (
+          (v.k === 'call' && v.f === 'Err') ||
+          (mn === 'FStVarCopyObj' && (v.k === 's' || v.k === 'c'))
+        )) {
+          tempAlias.set(dstName, v.k === 'call' && v.f === 'Err' ? V('Err') : v);
+          if (v.k === 'call' && v.f === 'Err') objTypes.set(dstName, 'ErrObject');
+          pendingSet = false;
+          continue;
+        }
         const set = /Ad|Obj|Unk/.test(mn) && !/StrCopy/.test(mn);
         if (retOff !== undefined && o0?.k === 'a' && o0.v === retOff && !retStore) retStore = mn;
-        stmt(`${set || pendingSet ? 'Set ' : ''}${fname(o0)} = ${printE(deAddr(v))}`, i.va);
+        tempAlias.delete(dstName);
+        if (v.k === 'call' && v.f === 'Err') objTypes.set(dstName, 'ErrObject');
+        stmt(`${set || pendingSet ? 'Set ' : ''}${dstName} = ${printE(v)}`, i.va);
         pendingSet = false;
         continue;
       }
@@ -398,10 +471,11 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (/^ImpAdCall/.test(mn)) {
         const x = i.ops.find(o => o.k === 'x' || o.k === 'c');
         const bytes = x?.v2 ?? i.ops.find(o => o.k === '2')?.v ?? 0;
-        const args = popSlots(Math.floor(bytes / 4)).map(deAddr);
+        const rawArgs = popSlots(Math.floor(bytes / 4)).map(deAddr);
         const stubVA = p.constPool && x ? img.u32(p.constPool + x.v * 4) : 0;
         const resolved = stubVA ? resolvePCodeStub(img, stubVA, project) : undefined;
         const targetVA = resolved?.bodyVA ?? x?.target;
+        const rawSymbol = (x?.text ?? 'Import').split(',')[0];
         let name: string;
         if (targetVA !== undefined) {
           const fn = an.funcByVA.get(targetVA);
@@ -410,8 +484,24 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
           else if (pc) name = pc.obj === p.obj ? pc.name : pc.fullName;
           else name = `sub_${hex(targetVA)}`;
         } else {
-          name = vbRuntimeName((x?.text ?? 'Import').split(',')[0]).replace(/^cp\[\d+\]=/, 'sub_');
+          name = vbRuntimeName(rawSymbol).replace(/^cp\[\d+\]=/, 'sub_');
         }
+        // Dest-first rtc* Variant helpers (e.g. rtcMidCharVar(dest, src, start, len))
+        if (DEST_FIRST_RTC.has(rawSymbol) && rawArgs.length >= 1) {
+          const dst = rawArgs[0];
+          const fnArgs = rawArgs.slice(1).map(resolveAlias);
+          while (fnArgs.length && fnArgs[fnArgs.length - 1].k === 'missing') fnArgs.pop();
+          const callExpr: E = { k: 'call', f: name, args: fnArgs, target: targetVA };
+          const dstName = dst.k === 'v' ? dst.n : undefined;
+          if (dstName && freedVars.has(dstName) && dstName !== p.name) {
+            tempAlias.set(dstName, callExpr);
+          } else {
+            stmt(`${printE(dst)} = ${printE(callExpr)}`, i.va);
+          }
+          continue;
+        }
+        const args = rawArgs.map(resolveAlias);
+        while (args.length && args[args.length - 1].k === 'missing') args.pop();
         const call: E = { k: 'call', f: name, args, target: targetVA };
         if (/Hresult|NonVirt/.test(mn) || /FPR/.test(mn)) stmt(callStmt(call), i.va);
         else push(call);
@@ -429,11 +519,47 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (/^VCall/.test(mn)) {
         const v = i.ops.find(o => o.k === 'v');
         const off = (v?.v ?? o0?.v ?? 0) & 0xffff;
-        const objE = deAddr(pop());
-        const argBytes = v?.v2;
-        const args = argBytes !== undefined ? popSlots(Math.max(0, Math.floor(argBytes / 4) - 1)).map(deAddr) : [];
-        const e: E = { k: 'mc', o: objE, n: `Method_${hex(off)}`, args, kind: 'method' };
-        if (/Hresult/.test(mn)) stmt(callStmt(e), i.va); else if (/FPR/.test(mn)) fpu.push(e); else push(e);
+        const rawObj = deAddr(pop());
+        const objE = resolveAlias(rawObj);
+        const objName = rawObj.k === 'v' ? rawObj.n : undefined;
+        // For VCallHresult, v.v2 is a constant-pool index to the target interface GUID!
+        const cpIdx = v?.v2;
+        const guidPtr = /Hresult/.test(mn) && cpIdx !== undefined && p.constPool ? img.u32(p.constPool + cpIdx * 4) : 0;
+        const guid = guidPtr && img.isMapped(guidPtr) ? img.guid(guidPtr) : '';
+        const ifc = guid ? INTERFACES_BY_GUID[guid] : undefined;
+        const errMem = (guid === ERR_OBJECT_GUID || (objName && objTypes.get(objName) === 'ErrObject') || (objE.k === 'v' && objE.n === 'Err'))
+          ? ERR_OBJECT_MEMBERS[off]
+          : undefined;
+        const ifcMem = ifc ? lookupMember(ifc, off) : undefined;
+        const memberName = errMem?.name ?? ifcMem?.name ?? `Method_${hex(off)}`;
+        const memberKind = errMem?.kind ?? ifcMem?.kind ?? 'method';
+
+        if (/Hresult/.test(mn) && (errMem || ifcMem)) {
+          if (memberKind === 'get') {
+            const dst = deAddr(pop());
+            const rhs: E = ifc?.name === 'VBGlobal'
+              ? V(memberName)
+              : { k: 'mc', o: objE, n: memberName, args: [], kind: 'get' };
+            if (dst.k === 'v' && freedVars.has(dst.n) && dst.n !== p.name) {
+              tempAlias.set(dst.n, rhs);
+              if (ifc?.name === 'VBGlobal') objTypes.set(dst.n, `_${memberName}`);
+            } else {
+              stmt(`${printE(dst)} = ${printE(rhs)}`, i.va);
+            }
+            continue;
+          }
+          if (memberKind === 'let' || memberKind === 'set') {
+            const val = resolveAlias(pop());
+            stmt(`${memberKind === 'set' ? 'Set ' : ''}${printE(objE)}.${memberName} = ${printE(val)}`, i.va);
+            continue;
+          }
+        }
+        const argBytes = !/Hresult/.test(mn) ? v?.v2 : undefined;
+        const args = argBytes !== undefined ? popSlots(Math.max(0, Math.floor(argBytes / 4) - 1)).map(resolveAlias) : [];
+        const e: E = { k: 'mc', o: objE, n: memberName, args, kind: 'method' };
+        if (/Hresult/.test(mn) || (errMem && memberKind === 'method')) stmt(callStmt(e), i.va);
+        else if (/FPR/.test(mn)) fpu.push(e);
+        else push(e);
         continue;
       }
       if (/^Late(Id|Mem)/.test(mn)) {
@@ -448,7 +574,17 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (mn === 'New') { push({ k: 'new', cls: (o0?.text ?? 'Object').replace(/^cp\[.*/, 'Object') }); continue; }
       if (/^NewIfNull|^CastAd|^PopAdLd|^PopTmpLdAd|^CVarRef|^CDargRef|^CVarAd|^CVarUnk/.test(mn)) {
         // pass-through: these move a value into a temp / take its address
-        if ((/^CVarRef|^CDargRef/.test(mn)) && o0?.k === 'a') { push(fv(o0), 1); continue; }
+        if (/^CVarRef|^CDargRef/.test(mn)) {
+          // CVarRef converts top-of-stack variable reference into a Variant pointer (in o0)
+          if (stack.length) {
+            const top = resolveAlias(pop());
+            if (o0?.k === 'a' && freedVars.has(o0.text)) tempAlias.set(o0.text, top);
+            push(top, 1);
+          } else if (o0?.k === 'a') {
+            push(fv(o0), 1);
+          }
+          continue;
+        }
         if (/FPR/.test(mn)) { push(fpu.length ? fpop() : fv(o0)); continue; }
         if (!stack.length && o0?.k === 'a') { push(fv(o0)); continue; }
         continue;
@@ -464,8 +600,8 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
           if (i.pushes) push(e); else fpu.push(e);
           continue;
         }
-        const b = pop(), a = pop();
-        push({ k: 'b', op: bin[1], l: deAddr(a), r: deAddr(b) }, /Var$/.test(mn) ? 4 : 1);
+        const b = resolveAlias(pop()), a = resolveAlias(pop());
+        push({ k: 'b', op: bin[1], l: a, r: b }, /Var$/.test(mn) ? 4 : 1);
         continue;
       }
       if (/^Not/.test(mn)) { push(negate(deAddr(pop()))); continue; }
@@ -476,14 +612,16 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (/^CVar(R4|R8)/.test(mn)) { push(fpop(), 4); continue; }
       if (/^CStr2(Ansi|Uni)|^CStrAry/.test(mn)) continue; // marshalling only
       if (/^C(Str|Var|I2|I4|R4|R8|Bool|UI1|Cy|Date)/.test(mn)) {
-        const v = deAddr(pop());
+        const v = resolveAlias(pop());
         const to = mn.match(/^C(Str|Var|I2|I4|R4|R8|Bool|UI1|Cy|Date)/)![1];
         const from = mn.slice(1 + to.length);
         const f = { Str: 'CStr', I2: 'CInt', I4: 'CLng', R4: 'CSng', R8: 'CDbl', Bool: 'CBool', UI1: 'CByte', Cy: 'CCur', Date: 'CDate', Var: '' }[to]!;
         // widening between integer types or into a Variant is implicit
         const implicit = to === 'Var' || (to === 'I4' && /^(I2|UI1|Bool)/.test(from)) || (to === 'I2' && /^(UI1|Bool)/.test(from)) || (to === 'Str' && from.startsWith('Var') && false);
         const isConst = v.k === 'c' || v.k === 's';
-        push(implicit || !f || (isConst && to !== 'Str' && to !== 'Date') ? v : { k: 'call', f, args: [v] }, to === 'Var' ? 4 : 1);
+        // CVarStr / CVar* with frame operand pushes a 4-byte Variant* (1 slot), not a 16-byte inline Variant
+        const slots = to === 'Var' && o0?.k !== 'a' ? 4 : 1;
+        push(implicit || !f || (isConst && to !== 'Str' && to !== 'Date') ? v : { k: 'call', f, args: [v] }, slots);
         continue;
       }
       // ---- intrinsics
@@ -516,7 +654,11 @@ export function decompilePCodeProc(img: Image, project: VBProject, an: Analysis,
       if (mn === 'Branch') { flush(i.va); const t = i.ops.find(o => o.k === 'l'); items.push({ k: 'goto', target: t?.target ?? 0, va: i.va }); continue; }
       if (mn === 'OnErrorGoto') { const t = i.ops.find(o => o.k === 'l'); stmt(t && t.v !== 0xffff ? `On Error GoTo loc_${hex(t.target ?? 0)}` : 'On Error GoTo 0', i.va); continue; }
       if (/^OnError/.test(mn)) { stmt(/Resume/.test(mn) ? 'On Error Resume Next' : `' ${mn}`, i.va); continue; }
-      if (/^Resume/.test(mn)) { stmt(mn === 'ResumeNext' ? 'Resume Next' : 'Resume', i.va); continue; }
+      if (/^Resume/.test(mn)) {
+        const t = i.ops.find(o => o.k === 'l');
+        stmt(mn === 'ResumeNext' ? 'Resume Next' : t?.target ? `Resume loc_${hex(t.target)}` : 'Resume', i.va);
+        continue;
+      }
       if (/^ExitProc/.test(mn)) {
         if (/I2|I4|R4|R8|Cy|Str|Var|Ad/.test(mn.replace('ExitProcCb', 'ExitProc').replace('Hresult', '')) && (stack.length || fpu.length)) stmt(`${p.name} = ${printE(deAddr(/R4|R8/.test(mn) ? fpop() : pop()))}`, i.va);
         flush(i.va);
