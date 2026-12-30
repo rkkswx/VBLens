@@ -10,6 +10,7 @@ import type { CodeDoc, DisasmRow, FormControlView } from '../src/core/session';
 import type { Func } from '../src/core/analysis/analysis';
 import { vbIdentifierError } from '../src/core/vbident';
 import { compareDiffSnapshots } from '../src/core/diff/binaryDiff';
+import { lookupRuntimeFunction } from '../src/core/runtime/intelligence';
 import {
   CHARACTER_LIMIT, Loaded, ToolError, ToolReply, applyComment, applyRename, checkWritableDir, closeFile, currentFileId, events,
   getLoaded, hex8, listLoaded, loadTypeLibFile, oneLine, openFile, pageData, pageFooter, paginate, parseAddress, reply,
@@ -1091,5 +1092,38 @@ view="frm": the reconstructed .frm definition text, paginated by line.`,
   }, guard('generating analysis report', ({ file, format }) => {
     const l = getLoaded(file);
     return { content: [{ type: 'text', text: l.session.analysisReport(format) }] };
+  }));
+
+  server.registerTool('vb_get_runtime_info', {
+    title: 'Query MSVBVM50/60 runtime intelligence',
+    description: 'Inspect VB5/VB6 MSVBVM60.DLL runtime exports: pass `symbol` (name or ordinal like "rtcShell" or "#600") for a specific function specification, or omit `symbol` to retrieve the binary runtime usage & risk profile (PROCESS_EXEC, MEMORY_UNSAFE, COM_DYNAMIC, FILESYSTEM, REGISTRY).',
+    inputSchema: z.strictObject({
+      file: FileArg.optional(),
+      symbol: z.string().max(120).optional().describe('MSVBVM50/60 function name or ordinal (e.g. "GetMem4", "rtcShell", "#644")'),
+      response_format: FormatArg,
+    }),
+    annotations: READ,
+  }, guard('querying runtime intelligence', ({ file, symbol, response_format }) => {
+    if (symbol) {
+      const info = lookupRuntimeFunction(symbol);
+      if (!info) throw new ToolError(`Unknown MSVBVM50/60 export "${symbol}".`);
+      const text = [
+        `${info.name} (VB6 #${info.vb6Ordinal ?? '?'}, VB5 #${info.vb5Ordinal ?? '?'}) [${info.curated ? 'CURATED' : 'INFERRED_SPEC'}]`,
+        `Category: ${info.category} | Risk: ${info.riskTag} | CallingConv: ${info.callingConvention}`,
+        `VB6 Equivalent: ${info.vbEquivalent}`,
+        `Signature: (${info.params.join(', ')}) -> ${info.returnType}`,
+        `Behavior: ${info.behavior}`,
+        info.related.length ? `Related: ${info.related.join(', ')}` : '',
+      ].filter(Boolean).join('\n');
+      return reply(response_format, text, { ...info });
+    }
+    const l = getLoaded(file);
+    const { profile } = l.session.runtimeIntel();
+    const lines = [
+      `Runtime Profile (${profile.dll}): ${profile.totalUsed} exports used across ${profile.totalCalls} call sites`,
+      `Flagged APIs (${profile.flagged.length}):`,
+      ...profile.flagged.slice(0, 40).map(u => `  [${u.info.riskTag}] ${u.info.name} (${u.info.vbEquivalent}) x${u.uses}`),
+    ];
+    return reply(response_format, lines.join('\n'), { ...profile });
   }));
 }

@@ -8,7 +8,7 @@
 
 <p>
   <strong>Static-only Visual Basic 5 &amp; 6 reverse-engineering workstation.</strong><br>
-  Native IA-32 &amp; P-Code decompiler, binary form reconstructor, safe internal P-Code tracer, provenance analyzer, and 37-tool MCP server.
+  Native IA-32 &amp; P-Code decompiler, binary form reconstructor, static symbolic &amp; P-Code tracer, MSVBVM60 runtime intelligence, provenance analyzer, and 38-tool MCP server.
 </p>
 
 <p>
@@ -16,7 +16,7 @@
   <a href="tsconfig.json"><img src="https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript Strict"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Electron-45-47848f?style=for-the-badge&logo=electron&logoColor=white" alt="Electron 45"></a>
   <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/P--Code-visualbasic%200.7.2-8b6cff?style=for-the-badge" alt="P-Code visualbasic 0.7.2"></a>
-  <a href="#mcp-server-37-tools"><img src="https://img.shields.io/badge/MCP%20Tools-37-3ddc97?style=for-the-badge" alt="37 MCP Tools"></a>
+  <a href="#mcp-server-38-tools"><img src="https://img.shields.io/badge/MCP%20Tools-38-3ddc97?style=for-the-badge" alt="38 MCP Tools"></a>
 </p>
 
 <p>
@@ -24,7 +24,7 @@
   <a href="#interface-showcase">Showcase</a> &nbsp;&bull;&nbsp;
   <a href="#fork-comparison">Fork Comparison</a> &nbsp;&bull;&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;&bull;&nbsp;
-  <a href="#mcp-server-37-tools">MCP Server</a> &nbsp;&bull;&nbsp;
+  <a href="#mcp-server-38-tools">MCP Server</a> &nbsp;&bull;&nbsp;
   <a href="#quick-start">Quick Start</a>
 </p>
 
@@ -121,7 +121,8 @@
 | **Static Tracing** | Static disassembly & decompile | Safe internal **P-Code Tracing Simulator** + **Native x86 Symbolic Execution Tracer** (registers, flags, stack slots, branch Force Take/Skip, breakpoints, trace JSON) |
 | **Persistence** | TypeLib IndexedDB cache | **Annotation & Metadata Persistence** (SHA-256, IndexedDB auto-save/restore for renames, comments & evidence reviews, schema migrations, `.vblens` files) |
 | **Graph, Resources & Diff** | Per-procedure CFG | **Project Intelligence Graph**, **Unified Resource Explorer** (PE + FRX), and **Semantic Binary Diff** |
-| **MCP Server** | 28 tools | **37 tools** (+9 provenance, tracing, graph, dependency, resource, diff, and report tools) |
+| **Runtime Intelligence** | Ordinal name lookup | **MSVBVM50/60 Knowledge Base** (630+ exports: ordinals, signatures, return types, behavior, risk tags, related pairs, and binary risk profiler) |
+| **MCP Server** | 28 tools | **38 tools** (+10 provenance, tracing, runtime intelligence, graph, dependency, resource, diff, and report tools) |
 
 ---
 
@@ -141,12 +142,12 @@ flowchart LR
   SES --> DB["Snapshots &amp; SHA-256<br/>src/core/database"]
   EV --> UI["React / Electron Workstation<br/>src/ui"]
   DB --> UI
-  EV --> MCP["MCP Server (37 Tools)<br/>mcp/"]
+  EV --> MCP["MCP Server (38 Tools)<br/>mcp/"]
 ```
 
 ---
 
-## MCP Server (37 Tools)
+## MCP Server (38 Tools)
 
 VBLens embeds a [Model Context Protocol](https://modelcontextprotocol.io) server (`npm run mcp` or `dist-mcp/vblens-mcp.mjs`) so AI agents can inspect the exact same binary alongside your desktop window.
 
@@ -158,7 +159,7 @@ VBLens embeds a [Model Context Protocol](https://modelcontextprotocol.io) server
 </table>
 
 <details>
-<summary><strong>View all 37 MCP tools by category</strong></summary>
+<summary><strong>View all 38 MCP tools by category</strong></summary>
 
 <br>
 
@@ -170,7 +171,7 @@ VBLens embeds a [Model Context Protocol](https://modelcontextprotocol.io) server
 | **Annotations & Export** | `vb_rename`, `vb_set_comment`, `vb_load_type_library`, `vb_export_project` |
 | **Evidence & Reports** | `vb_get_evidence`, `vb_get_review_items`, `vb_get_analysis_report` |
 | **P-Code Simulation** | `vb_trace_pcode`, `vb_get_execution_state` |
-| **Intelligence & Diff** | `vb_get_project_graph`, `vb_get_dependencies`, `vb_get_resources`, `vb_compare_binaries` |
+| **Intelligence & Diff** | `vb_get_runtime_info`, `vb_get_project_graph`, `vb_get_dependencies`, `vb_get_resources`, `vb_compare_binaries` |
 | **Live App Sync** | `vb_app_status`, `vb_open_app`, `vb_get_user_view`, `vb_show_in_app` |
 
 </details>
@@ -194,7 +195,7 @@ Open the local Vite URL (default `http://localhost:5174/`) and drop any VB5/VB6 
 ### Build & Verify
 ```bash
 npm run typecheck    # Strict TypeScript check
-npm run test:unit    # 20 core unit tests (including Native x86 symbolic tracer, 37-tool MCP check & deep diff)
+npm run test:unit    # 21 core unit tests (including MSVBVM60 runtime intel, Native x86 symbolic tracer & 38-tool MCP check)
 npm run benchmark    # Ground-truth semantic benchmark
 npm run build        # Single-file web bundle (dist/index.html)
 npm run build:mcp    # Standalone MCP server (dist-mcp/vblens-mcp.mjs)

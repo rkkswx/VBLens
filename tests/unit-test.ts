@@ -13,6 +13,7 @@ import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/c
 import { runSemanticBenchmark } from '../src/core/benchmark/runner';
 import { PCodeSimulator } from '../src/core/tracing/simulator';
 import { NativeSymbolicTracer } from '../src/core/tracing/nativeSymbolic';
+import { listAllRuntimeFunctions, lookupRuntimeFunction } from '../src/core/runtime/intelligence';
 import type { PCodeProc } from '../src/core/pcode/pcode';
 import { SNAPSHOT_SCHEMA_VERSION, decodeSnapshot, encodeSnapshot, migrateSnapshot, sha256Hex, verifyBinaryMatch, type AnalysisProjectSnapshot } from '../src/core/database/schema';
 import { buildProjectGraph } from '../src/core/graph/projectGraph';
@@ -320,11 +321,11 @@ ok('semantic binary diff matches shifted VAs, detects behavioral flags, and anal
   assert.match(html, /EXACT Facts/);
 });
 
-ok('MCP server registers exactly 37 unique tools across tools.ts and apptools.ts', () => {
+ok('MCP server registers exactly 38 unique tools across tools.ts and apptools.ts', () => {
   const src = readFileSync('mcp/tools.ts', 'utf8') + '\n' + readFileSync('mcp/apptools.ts', 'utf8');
   const names = [...src.matchAll(/server\.registerTool\(\s*'([^']+)'/g)].map(m => m[1]);
-  assert.equal(names.length, 37, `Expected 37 MCP tools, found ${names.length}`);
-  assert.equal(new Set(names).size, 37, 'Duplicate MCP tool names found');
+  assert.equal(names.length, 38, `Expected 38 MCP tools, found ${names.length}`);
+  assert.equal(new Set(names).size, 38, 'Duplicate MCP tool names found');
 });
 
 ok('Native x86 Symbolic Tracer evaluates registers, flags, branches, breakpoints, and Force Skip overrides', () => {
@@ -365,6 +366,21 @@ ok('Native x86 Symbolic Tracer evaluates registers, flags, branches, breakpoints
   assert.equal(bpState.status, 'BREAKPOINT');
   assert.equal(bpState.currentVA, 0x40100b);
   assert.equal(bpState.regs.eax.value, 42);
+});
+
+ok('VB6 Runtime Intelligence resolves MSVBVM60/50 exports by name and ordinal with risk tags and relations', () => {
+  const all = listAllRuntimeFunctions();
+  assert.ok(all.length >= 600, `Expected >=600 MSVBVM exports, got ${all.length}`);
+  const shell = lookupRuntimeFunction(600, 6);
+  assert.equal(shell?.name, 'rtcShell');
+  assert.equal(shell?.riskTag, 'PROCESS_EXEC');
+  assert.equal(shell?.curated, true);
+  const putMem4 = lookupRuntimeFunction('MSVBVM60.DLL!PutMem4');
+  assert.equal(putMem4?.vb6Ordinal, 307);
+  assert.equal(putMem4?.riskTag, 'MEMORY_UNSAFE');
+  assert.ok(putMem4?.related.includes('GetMem4'));
+  const varPtr = lookupRuntimeFunction('#644');
+  assert.equal(varPtr?.name, 'VarPtr');
 });
 
 console.log(`\n${n} checks passed`);

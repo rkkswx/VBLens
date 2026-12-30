@@ -6,6 +6,7 @@ import { hex, type Image } from '../pe/pe';
 import { symbolName, type Analysis } from '../analysis/analysis';
 import { branchTarget, decode, isCall, isCondJmp, isRet, isUncondJmp, type Insn, type Operand } from '../x86/decoder';
 import { formatInsn } from '../x86/format';
+import { lookupRuntimeFunction } from '../runtime/intelligence';
 
 export type Reg32 = 'eax' | 'ecx' | 'edx' | 'ebx' | 'esp' | 'ebp' | 'esi' | 'edi';
 
@@ -453,11 +454,14 @@ export class NativeSymbolicTracer {
       } else if (isCall(ins)) {
         const tgt = branchTarget(ins);
         const sym = tgt !== undefined && this.an ? (symbolName(this.an, tgt) ?? `sub_${hex(tgt, 8)}`) : row.text.replace(/^call\s+/i, '');
-        this.regs.eax = symExpr(`ret(${sym})`);
+        const rtInfo = lookupRuntimeFunction(sym);
+        this.regs.eax = symExpr(rtInfo ? `ret_${rtInfo.returnType.split(' ')[0]}(${sym})` : `ret(${sym})`);
         this.regs.ecx = symExpr(`clobber_ecx(${sym})`);
         this.regs.edx = symExpr(`clobber_edx(${sym})`);
         tStatus = 'CALL_STUB';
-        note = `symbolic stub: ${sym} (never executed)`;
+        note = rtInfo
+          ? `MSVBVM stub: ${sym} -> ${rtInfo.vbEquivalent} [${rtInfo.category}${rtInfo.riskTag !== 'BENIGN' ? ', ' + rtInfo.riskTag : ''}]`
+          : `symbolic stub: ${sym} (never executed)`;
       } else if (isRet(ins)) {
         tStatus = 'RET';
         note = `return EAX=${formatSymVal(this.regs.eax)}`;

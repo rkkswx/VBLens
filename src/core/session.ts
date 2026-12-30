@@ -23,6 +23,7 @@ import { buildProjectGraph, type ProjectGraph } from './graph/projectGraph';
 import { getUnifiedResourcePayload, listUnifiedResources, type ResourcePreviewPayload, type UnifiedResourceItem } from './resources/explorer';
 import { compareDiffSnapshots, extractDiffSnapshot, type BinaryDiffReport } from './diff/binaryDiff';
 import { generateAnalysisReport } from './evidence/report';
+import { analyzeBinaryRuntime, listAllRuntimeFunctions, lookupRuntimeFunction, type BinaryRuntimeProfile, type RuntimeFuncInfo } from './runtime/intelligence';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   decodeSnapshot,
@@ -250,6 +251,7 @@ export class Session {
     out.push({ id: 'components', label: 'References', kind: 'components', badge: String(p.components.length) });
     out.push({ id: 'strings', label: 'Strings', kind: 'strings', badge: String(this.an.strings.size) });
     out.push({ id: 'imports', label: 'Imports', kind: 'imports', badge: String(this.img.imports.length) });
+    out.push({ id: 'runtime', label: 'Runtime Intel', kind: 'runtime', badge: String(this.img.imports.filter(i => /msvbvm[56]0/i.test(i.dll)).length) });
     out.push({ id: 'evidence', label: 'Evidence', kind: 'evidence' });
     out.push({ id: 'pgraph', label: 'Project Graph', kind: 'pgraph' });
     out.push({ id: 'resources', label: 'Resources', kind: 'resources', badge: String(this.img.resources.length + [...this.forms.values()].reduce((s, f) => s + f.controls.reduce((a, c) => a + c.pictures.length, 0), 0)) });
@@ -756,6 +758,19 @@ export class Session {
   nativeTraceExport(): string {
     if (!this.nativeSym) throw new Error('No Native symbolic trace session active');
     return this.nativeSym.exportTraceJson();
+  }
+
+  // --- VB6 Runtime Intelligence (MSVBVM60 / MSVBVM50 knowledge base) ---------------------
+  runtimeIntel(): { profile: BinaryRuntimeProfile; catalog: RuntimeFuncInfo[] } {
+    return {
+      profile: analyzeBinaryRuntime(this.img, this.an),
+      catalog: listAllRuntimeFunctions(),
+    };
+  }
+
+  lookupRuntime(query: string | number): RuntimeFuncInfo | undefined {
+    const vbVer: 5 | 6 = this.project.vbVersion === 5 ? 5 : 6;
+    return lookupRuntimeFunction(query, vbVer);
   }
 
   // --- evidence ---------------------------------------------------------------------------

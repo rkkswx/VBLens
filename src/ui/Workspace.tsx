@@ -19,6 +19,7 @@ import { PCodeTracerView } from './views/PCodeTracerView';
 import { ProjectGraphView } from './views/ProjectGraphView';
 import { ResourceExplorerView } from './views/ResourceExplorerView';
 import { DiffView } from './views/DiffView';
+import { RuntimeIntelView } from './views/RuntimeIntelView';
 import { ProcInspector, ControlInspector, FileInspector } from './Inspector';
 import { copyText, store, vbIdentifierError } from './util';
 import { Palette, Prompt, XrefsDialog, XrefItem, ContextMenu, MenuItem, Peek, PeekData, Toast, Command } from './Overlays';
@@ -33,7 +34,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, diff: { title: 'Binary Diff', kind: 'diff' }, tracer: { title: 'Symbolic Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, runtime: { title: 'Runtime Intel', kind: 'runtime' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, diff: { title: 'Binary Diff', kind: 'diff' }, tracer: { title: 'Symbolic Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -552,6 +553,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'ov', label: 'Show overview', run: () => openSingle('overview') },
     { id: 'str', label: 'Show strings', run: () => openSingle('strings') },
     { id: 'imp', label: 'Show imports', run: () => openSingle('imports') },
+    { id: 'rt', label: 'Show MSVBVM60 runtime intelligence', run: () => openSingle('runtime') },
     { id: 'dec', label: 'Show API declares', run: () => openSingle('declares') },
     { id: 'evid', label: 'Show evidence & provenance', run: () => openSingle('evidence') },
     { id: 'pgrp', label: 'Show project intelligence graph', run: () => openSingle('pgraph') },
@@ -839,6 +841,7 @@ function TabBody(p: BodyProps) {
     case 'imports': return <ImportsBody {...p} />;
     case 'declares': return <DeclaresBody {...p} />;
     case 'components': return <ComponentsBody {...p} />;
+    case 'runtime': return <div className="view"><RuntimeIntelView onShowXrefs={p.showXrefs} say={p.say} /></div>;
     case 'evidence': return <EvidenceBody {...p} />;
     case 'pgraph': return <ProjectGraphBody {...p} />;
     case 'resources': return <ResourcesBody {...p} />;
