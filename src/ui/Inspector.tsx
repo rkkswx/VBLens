@@ -71,6 +71,17 @@ function XList({ title, icon, items, onNavigate, empty, str }: { title: string; 
 
 export function ControlInspector({ c, onNavigate, formName }: { c: FormControlView; onNavigate: (va: number) => void; formName: string }) {
   const name = c.index !== undefined ? `${c.name}(${c.index})` : c.name;
+  const [picUrls, setPicUrls] = useState<{ prop: string; mime: string; size: number; url: string }[]>([]);
+  useEffect(() => {
+    const items = c.pictures.map(p => ({
+      prop: p.prop,
+      mime: p.mime,
+      size: p.bytes.length,
+      url: URL.createObjectURL(new Blob([p.bytes as BlobPart], { type: p.mime })),
+    }));
+    setPicUrls(items);
+    return () => { for (const it of items) URL.revokeObjectURL(it.url); };
+  }, [c]);
   return (
     <div className="insp" data-testid="inspector">
       <div className="card">
@@ -78,6 +89,26 @@ export function ControlInspector({ c, onNavigate, formName }: { c: FormControlVi
         <div style={{ fontFamily: 'var(--mono)', fontSize: 13, color: '#fff' }}>{name}</div>
         <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>{c.className} · {formName}</div>
       </div>
+      {picUrls.length > 0 && (
+        <div className="card">
+          <h4><I.file size={13} /> Pictures <span className="faint" style={{ marginLeft: 'auto' }}>{picUrls.length}</span></h4>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {picUrls.map((p, i) => (
+              <div key={i} className="dasset-card" style={{ cursor: 'default' }}>
+                <div className="dasset-thumb"><img src={p.url} alt="" /></div>
+                <div className="dasset-meta">
+                  <b>{p.prop}</b>
+                  <span>{p.mime.replace(/^image\//, '').replace('x-icon', 'ico').toUpperCase()} · {p.size.toLocaleString()} B</span>
+                </div>
+                <button className="btn sm ghost" title="Download picture" onClick={() => {
+                  const ext = p.mime.split('/')[1]?.replace('x-icon', 'ico').replace('jpeg', 'jpg').replace('octet-stream', 'bin') ?? 'bin';
+                  const a = document.createElement('a'); a.href = p.url; a.download = `${formName}_${name.replace(/[()]/g, '_')}_${p.prop}.${ext}`; a.click();
+                }}><I.download size={12} /></button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="card">
         <h4><I.event size={13} /> Event handlers <span className="faint" style={{ marginLeft: 'auto' }}>{c.events.length}</span></h4>
         {c.events.length === 0 ? <div className="faint" style={{ fontSize: 12 }}>No code handles this control's events</div> : (

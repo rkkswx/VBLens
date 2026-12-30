@@ -46,7 +46,13 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
   const [showHidden, setShowHidden] = useState(false);
   const [showNames, setShowNames] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | undefined>();
+  const [sidePanel, setSidePanel] = useState<'none' | 'layers' | 'assets'>('none');
+  const [containersOnly, setContainersOnly] = useState(true);
+  // Per-control visibility override (true = force visible, false = force hidden) & bring-to-front key
+  const [visOverride, setVisOverride] = useState<Record<string, boolean>>({});
+  const [frontKey, setFrontKey] = useState<string | undefined>();
   const root = form.root;
+  useEffect(() => { setVisOverride({}); setFrontKey(undefined); }, [form.obj, form.name]);
   // blob URLs for pictures
   const urls = useMemo(() => {
     const m = new Map<FormControlView, Record<string, string>>();
@@ -88,11 +94,52 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
   const isMDI = short(root.className) === 'MDIForm';
   const isDesignerSurface = /^(UserControl|PropertyPage|UserDocument)$/.test(short(root.className));
 
+  // Flatten controls for Layers panel and collect embedded pictures for Assets gallery
+  const layerRows = useMemo(() => {
+    const out: { c: FormControlView; k: string; depth: number; isContainer: boolean }[] = [];
+    const walk = (list: FormControlView[], depth: number) => {
+      for (const c of list) {
+        const cls = short(c.className);
+        if (cls === 'Menu' || cls === 'Timer') continue;
+        const isContainer = c.children.length > 0 || /^(PictureBox|Frame)$/.test(cls) || /TabStrip|SSTab/i.test(cls);
+        out.push({ c, k: keyOf(c), depth, isContainer });
+        if (c.children.length) walk(c.children, depth + 1);
+      }
+    };
+    walk(ctrls, 0);
+    return out;
+  }, [ctrls]);
+
+  const assets = useMemo(() => {
+    const out: { c: FormControlView; k: string; prop: string; mime: string; bytes: Uint8Array; url: string }[] = [];
+    const walk = (c: FormControlView) => {
+      const u = urls.get(c);
+      if (u) {
+        for (const p of c.pictures) {
+          if (u[p.prop]) out.push({ c, k: keyOf(c), prop: p.prop, mime: p.mime, bytes: p.bytes, url: u[p.prop] });
+        }
+      }
+      for (const ch of c.children) walk(ch);
+    };
+    walk(root);
+    return out;
+  }, [root, urls]);
+
+  const downloadAsset = (a: { k: string; prop: string; mime: string; url: string }) => {
+    const ext = a.mime.split('/')[1]?.replace('x-icon', 'ico').replace('jpeg', 'jpg').replace('octet-stream', 'bin') ?? 'bin';
+    const el = document.createElement('a');
+    el.href = a.url;
+    el.download = `${form.name}_${a.k.replace(/[()]/g, '_')}_${a.prop}.${ext}`;
+    el.click();
+  };
+
   const renderCtl = (c: FormControlView, scale: number, parentW: number): React.ReactNode => {
     const cls = short(c.className);
     const k = keyOf(c);
     const hidden = c.visible === false;
-    if (hidden && !showHidden) return null;
+    const ov = visOverride[k];
+    const effectiveVisible = ov !== undefined ? ov : (!hidden || showHidden);
+    if (!effectiveVisible) return null;
     const hasPos = c.left !== undefined && c.top !== undefined;
     if (cls === 'Menu') return null;
     if ((!hasPos || (c.width === undefined && cls !== 'Timer')) && (c.typeCode === 0xff || NONVISUAL.test(cls))) { tray.push(c); return null; }
@@ -105,7 +152,8 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
       left: x, top: y, width: w, height: h,
       fontFamily: font ? `'${font.name}', Tahoma, Arial, sans-serif` : undefined,
       fontSize: fsize, fontWeight: font?.bold ? 700 : undefined, fontStyle: font?.italic ? 'italic' : undefined, textDecoration: font?.underline ? 'underline' : undefined,
-      color: vbColor(c.foreColor, '#000'), opacity: hidden ? 0.45 : 1,
+      color: vbColor(c.foreColor, '#000'), opacity: hidden && ov !== true ? 0.45 : 1,
+      zIndex: frontKey === k ? 15 : undefined,
     };
     if (c.enabled === false) style.color = '#8a8a8a'; // disabled controls render greyed out
     const crtl = c.rtl ?? rtl;
@@ -338,10 +386,81 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
         <label className="tog"><input type="checkbox" checked={showNames} onChange={e => setShowNames(e.target.checked)} /> Names</label>
         <label className="tog"><input type="checkbox" checked={showHidden} onChange={e => setShowHidden(e.target.checked)} /> Hidden controls</label>
         <div className="seg">
+          <button className={sidePanel === 'layers' ? 'on' : ''} onClick={() => setSidePanel(p => (p === 'layers' ? 'none' : 'layers'))} title="Toggle container/layer visibility & bring tabs to front">
+            Layers ({layerRows.filter(r => r.isContainer).length})
+          </button>
+          <button className={sidePanel === 'assets' ? 'on' : ''} onClick={() => setSidePanel(p => (p === 'assets' ? 'none' : 'assets'))} title="Browse & download embedded form pictures">
+            Assets ({assets.length})
+          </button>
+        </div>
+        <div className="seg">
           {[0.75, 1, 1.25, 1.5].map(z => <button key={z} className={z === zoom ? 'on' : ''} onClick={() => setZoom(z)}>{Math.round(z * 100)}%</button>)}
         </div>
       </div>
-      <div className="stage" style={{ zoom }}>
+      <div className="designer-body">
+        {sidePanel === 'layers' && (
+          <div className="designer-side" onClick={e => e.stopPropagation()}>
+            <div className="dside-head">
+              <b>Layers</b>
+              <label className="tog" style={{ fontSize: 11 }}><input type="checkbox" checked={containersOnly} onChange={e => setContainersOnly(e.target.checked)} /> Containers</label>
+              {(Object.keys(visOverride).length > 0 || frontKey) && (
+                <button className="btn sm ghost" style={{ marginLeft: 'auto', padding: '1px 6px', fontSize: 11 }} onClick={() => { setVisOverride({}); setFrontKey(undefined); }}>Reset</button>
+              )}
+            </div>
+            <div className="dside-list">
+              {layerRows.filter(r => !containersOnly || r.isContainer).map(r => {
+                const origVis = r.c.visible !== false;
+                const curVis = visOverride[r.k] !== undefined ? visOverride[r.k] : (origVis || showHidden);
+                const isFront = frontKey === r.k;
+                return (
+                  <div key={r.k + ':' + r.c.cId} className={'dlayer' + (selected === r.k ? ' on' : '') + (!curVis ? ' dim' : '')}
+                    style={{ paddingLeft: 8 + Math.min(r.depth, 5) * 12 }}
+                    onClick={() => onSelect(r.c)}>
+                    <button className={'dlayer-btn' + (curVis ? ' vis' : '')} title={curVis ? 'Hide in designer' : 'Show in designer'}
+                      onClick={e => { e.stopPropagation(); setVisOverride(m => ({ ...m, [r.k]: !curVis })); }}>
+                      {curVis ? '👁' : '✕'}
+                    </button>
+                    <button className={'dlayer-btn' + (isFront ? ' act' : '')} title={isFront ? 'Reset Z-order' : 'Bring to front & show'}
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (isFront) { setFrontKey(undefined); }
+                        else { setFrontKey(r.k); setVisOverride(m => ({ ...m, [r.k]: true })); onSelect(r.c); }
+                      }}>
+                      ⬆
+                    </button>
+                    <span className="dlayer-nm" title={`${r.k} (${r.c.className})`}>{r.k}</span>
+                    {!origVis && <span className="dlayer-tag">hid</span>}
+                    {r.c.children.length > 0 && <span className="dlayer-cnt">{r.c.children.length}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {sidePanel === 'assets' && (
+          <div className="designer-side wide" onClick={e => e.stopPropagation()}>
+            <div className="dside-head">
+              <b>Embedded Assets</b>
+              <span className="muted" style={{ fontSize: 11, marginLeft: 'auto' }}>{assets.length} item{assets.length === 1 ? '' : 's'}</span>
+            </div>
+            {assets.length === 0 ? <div className="muted" style={{ padding: 14, fontSize: 12 }}>No embedded pictures in this form.</div> : (
+              <div className="dassets-grid">
+                {assets.map((a, idx) => (
+                  <div key={`${a.k}:${a.prop}:${idx}`} className={'dasset-card' + (selected === a.k ? ' on' : '')} onClick={() => onSelect(a.c)}>
+                    <div className="dasset-thumb"><img src={a.url} alt="" /></div>
+                    <div className="dasset-meta">
+                      <b title={`${a.k}.${a.prop}`}>{a.k}.{a.prop}</b>
+                      <span>{a.mime.replace(/^image\//, '').replace('x-icon', 'ico').toUpperCase()} · {a.bytes.length.toLocaleString()} B</span>
+                    </div>
+                    <button className="btn sm ghost" title="Download image" onClick={e => { e.stopPropagation(); downloadAsset(a); }}><I.download size={12} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="designer-canvas">
+          <div className="stage" style={{ zoom }}>
         <div className={'win' + (selected === keyOf(root) ? ' selw' : '') + (isDesignerSurface ? ' surface' : '')} style={{ direction: rtl ? 'rtl' : undefined }}>
           {borderStyle !== 0 && !isDesignerSurface && (
             <div className="win-title" onClick={e => { e.stopPropagation(); onSelect(root); }} onDoubleClick={() => { const ev = formEvents.find(x => x.name === 'Load') ?? formEvents[0]; if (ev) onOpenHandler(ev.va); }}>
@@ -382,6 +501,8 @@ export function FormDesigner({ form, selected, onSelect, onOpenHandler }: Design
             ))}
           </div>
         )}
+      </div>
+        </div>
       </div>
     </div>
   );
