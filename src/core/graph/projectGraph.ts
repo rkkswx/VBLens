@@ -7,6 +7,7 @@ import type { VBProject } from '../vb/structures';
 import type { Analysis } from '../analysis/analysis';
 import type { ParsedForm } from '../vb/forms';
 import type { ConfidenceLevel } from '../evidence/model';
+import { decode, isCall } from '../x86/decoder';
 
 export type ProjectNodeKind =
   | 'form'
@@ -175,6 +176,43 @@ export function buildProjectGraph(
     }
   }
 
+  // 5b. Intra-object COM vtable virtual calls (Native x86 `call dword ptr [reg + vtableOffset]`)
+  if (!project.isPCode && img.bytes.length > 0) {
+    const methodsByObj = new Map<number, Map<number, number>>();
+    for (const o of project.objects) {
+      if (!o.methods?.length) continue;
+      const mMap = new Map<number, number>();
+      for (const m of o.methods) {
+        if (m.vtableOffset >= (o.vtableBase || 0x1c) && m.targetVA && an.funcByVA.has(m.targetVA)) {
+          mMap.set(m.vtableOffset, m.targetVA);
+        }
+      }
+      if (mMap.size) methodsByObj.set(o.index, mMap);
+    }
+    for (const f of an.funcs) {
+      const mMap = methodsByObj.get(f.obj);
+      if (!mMap) continue;
+      const startOff = img.offsetOf(f.va);
+      if (startOff < 0) continue;
+      let curVA = f.va;
+      const endVA = Math.min(f.end, f.va + 0x20000);
+      while (curVA < endVA) {
+        const off = img.offsetOf(curVA);
+        if (off < 0 || off >= img.bytes.length) break;
+        const ins = decode(img.bytes, off, curVA);
+        if (!ins || ins.len <= 0) break;
+        if (isCall(ins) && ins.ops[0]?.t === 'm' && ins.ops[0].base && !ins.ops[0].idx && ins.ops[0].disp) {
+          const tgtVA = mMap.get(ins.ops[0].disp);
+          if (tgtVA && tgtVA !== f.va) {
+            addEdge(procNodeId(f.va), procNodeId(tgtVA), 'CALLS', 'PROC_CALLGRAPH_DISCOVERED', 'MEDIUM');
+            staticCallersCount.set(tgtVA, (staticCallersCount.get(tgtVA) ?? 0) + 1);
+          }
+        }
+        curVA += ins.len;
+      }
+    }
+  }
+
   // 6. PE Resources
   for (let i = 0; i < img.resources.length; i++) {
     const r = img.resources[i];
@@ -189,7 +227,8 @@ export function buildProjectGraph(
 
   let unreachableCandidateCount = 0;
   for (const f of an.funcs) {
-    if (f.kind === 'main' || f.kind === 'event') continue;
+    // Entry points, event handlers, and COM vtable methods (Form/Class/UserControl) can be invoked via vtable/IDispatch
+    if (f.kind === 'main' || f.kind === 'event' || f.kind === 'method') continue;
     const callers = staticCallersCount.get(f.va) ?? 0;
     if (callers === 0) {
       const n = nodeMap.get(procNodeId(f.va));
