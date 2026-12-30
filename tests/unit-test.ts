@@ -12,6 +12,7 @@ import { exportEvidenceCsv, exportEvidenceJson } from '../src/core/evidence/expo
 import { CONFIDENCE_RULES, summarizeEvidence, type EvidenceItem } from '../src/core/evidence/model';
 import { runSemanticBenchmark } from '../src/core/benchmark/runner';
 import { PCodeSimulator } from '../src/core/tracing/simulator';
+import { NativeSymbolicTracer } from '../src/core/tracing/nativeSymbolic';
 import type { PCodeProc } from '../src/core/pcode/pcode';
 import { SNAPSHOT_SCHEMA_VERSION, decodeSnapshot, encodeSnapshot, migrateSnapshot, sha256Hex, verifyBinaryMatch, type AnalysisProjectSnapshot } from '../src/core/database/schema';
 import { buildProjectGraph } from '../src/core/graph/projectGraph';
@@ -324,6 +325,46 @@ ok('MCP server registers exactly 37 unique tools across tools.ts and apptools.ts
   const names = [...src.matchAll(/server\.registerTool\(\s*'([^']+)'/g)].map(m => m[1]);
   assert.equal(names.length, 37, `Expected 37 MCP tools, found ${names.length}`);
   assert.equal(new Set(names).size, 37, 'Duplicate MCP tool names found');
+});
+
+ok('Native x86 Symbolic Tracer evaluates registers, flags, branches, breakpoints, and Force Skip overrides', () => {
+  // push ebp; mov ebp, esp; mov eax, 10; add eax, 32; cmp eax, 42; je +2; xor eax, eax; pop ebp; ret
+  const code = new Uint8Array([
+    0x55,                         // push ebp
+    0x89, 0xe5,                   // mov ebp, esp
+    0xb8, 0x0a, 0x00, 0x00, 0x00, // mov eax, 10
+    0x83, 0xc0, 0x20,             // add eax, 32
+    0x83, 0xf8, 0x2a,             // cmp eax, 42
+    0x74, 0x02,                   // je +2 (skips xor eax, eax)
+    0x31, 0xc0,                   // xor eax, eax
+    0x5d,                         // pop ebp
+    0xc3,                         // ret
+  ]);
+  const tracer = NativeSymbolicTracer.fromBytes(code, 0x401000, 'Mod1.Calc');
+  const fin = tracer.continueRun();
+  assert.equal(fin.status, 'FINISHED');
+  assert.equal(fin.regs.eax.kind, 'const');
+  assert.equal(fin.regs.eax.value, 42);
+  assert.equal(fin.flags.zf, true);
+  assert.equal(fin.branchConditions.length, 1);
+  assert.equal(fin.branchConditions[0].decision, 'TAKEN');
+
+  // Test Force Skip override on the je instruction (VA 0x401000 + 14 = 0x40100E)
+  tracer.reset();
+  tracer.setBranchOverride(0x40100e, false);
+  const fin2 = tracer.continueRun();
+  assert.equal(fin2.status, 'FINISHED');
+  assert.equal(fin2.regs.eax.value, 0);
+  assert.equal(fin2.branchConditions[0].decision, 'NOT_TAKEN');
+
+  // Test breakpoint stop before cmp (0x40100B)
+  tracer.reset();
+  tracer.setBranchOverride(0x40100e, null);
+  tracer.toggleBreakpoint(0x40100b);
+  const bpState = tracer.continueRun();
+  assert.equal(bpState.status, 'BREAKPOINT');
+  assert.equal(bpState.currentVA, 0x40100b);
+  assert.equal(bpState.regs.eax.value, 42);
 });
 
 console.log(`\n${n} checks passed`);

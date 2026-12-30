@@ -18,6 +18,7 @@ import { registerTypeLib } from './data/vbclasses';
 import { probeString } from './analysis/analysis';
 import { decompilePCodeProc, pcodeProcs, PCodeProc } from './pcode/pcode';
 import { PCodeSimulator, type ExecutionState, type SimulatorOptions } from './tracing/simulator';
+import { NativeSymbolicTracer, type NativeInsnRow, type NativeSymState, type NativeTracerOptions } from './tracing/nativeSymbolic';
 import { buildProjectGraph, type ProjectGraph } from './graph/projectGraph';
 import { getUnifiedResourcePayload, listUnifiedResources, type ResourcePreviewPayload, type UnifiedResourceItem } from './resources/explorer';
 import { compareDiffSnapshots, extractDiffSnapshot, type BinaryDiffReport } from './diff/binaryDiff';
@@ -103,6 +104,7 @@ export class Session {
   evidenceReviews = new Map<string, EvidenceReview>();
   pcode = new Map<number, PCodeProc>(); // p-code procedures by VA
   pcodeSim?: PCodeSimulator;
+  nativeSym?: NativeSymbolicTracer;
   fileHash: string;
   sha256: string;
 
@@ -252,7 +254,12 @@ export class Session {
     out.push({ id: 'pgraph', label: 'Project Graph', kind: 'pgraph' });
     out.push({ id: 'resources', label: 'Resources', kind: 'resources', badge: String(this.img.resources.length + [...this.forms.values()].reduce((s, f) => s + f.controls.reduce((a, c) => a + c.pictures.length, 0), 0)) });
     out.push({ id: 'diff', label: 'Binary Diff', kind: 'diff' });
-    if (this.pcode.size > 0) out.push({ id: 'tracer', label: 'P-Code Tracer', kind: 'tracer', badge: String(this.pcode.size) });
+    out.push({
+      id: 'tracer',
+      label: this.pcode.size > 0 ? 'P-Code Tracer' : 'Symbolic Tracer',
+      kind: 'tracer',
+      badge: String(this.pcode.size > 0 ? this.pcode.size : this.an.funcs.length),
+    });
     out.push({ id: 'hex', label: 'Hex view', kind: 'hex' });
     return out;
   }
@@ -710,6 +717,45 @@ export class Session {
   traceExport(): string {
     if (!this.pcodeSim) throw new Error('No P-Code trace session active');
     return this.pcodeSim.exportTraceJson();
+  }
+
+  // --- Native x86 symbolic execution tracer (safe static interpreter) --------------------
+  nativeProcsList() {
+    return this.an.funcs
+      .filter(f => !this.pcode.has(f.va))
+      .slice(0, 2000)
+      .map(f => ({ va: f.va, name: f.name, fullName: f.fullName, size: Math.max(0, f.end - f.va) }));
+  }
+
+  nativeTraceStart(va: number, opts?: NativeTracerOptions): { rows: NativeInsnRow[]; state: NativeSymState } {
+    this.nativeSym = NativeSymbolicTracer.fromSession(this.img, this.an, va, opts);
+    return { rows: this.nativeSym.rows, state: this.nativeSym.getState() };
+  }
+
+  nativeTraceStep(mode: 'into' | 'continue' | 'reset'): NativeSymState {
+    if (!this.nativeSym) throw new Error('No Native symbolic trace session active');
+    if (mode === 'into') return this.nativeSym.stepInto();
+    if (mode === 'continue') return this.nativeSym.continueRun();
+    return this.nativeSym.reset();
+  }
+
+  nativeTraceBreakpoint(va: number): NativeSymState {
+    if (!this.nativeSym) throw new Error('No Native symbolic trace session active');
+    return this.nativeSym.toggleBreakpoint(va);
+  }
+
+  nativeTraceBranch(va: number, take: boolean | null): NativeSymState {
+    if (!this.nativeSym) throw new Error('No Native symbolic trace session active');
+    return this.nativeSym.setBranchOverride(va, take);
+  }
+
+  nativeTraceState(): NativeSymState | null {
+    return this.nativeSym ? this.nativeSym.getState() : null;
+  }
+
+  nativeTraceExport(): string {
+    if (!this.nativeSym) throw new Error('No Native symbolic trace session active');
+    return this.nativeSym.exportTraceJson();
   }
 
   // --- evidence ---------------------------------------------------------------------------

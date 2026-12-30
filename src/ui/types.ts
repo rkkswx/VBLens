@@ -2,6 +2,7 @@ import type { Session } from '../core/session';
 export type { TreeNode, CodeDoc, CodeLine, DisasmRow, GraphData, FormView, FormControlView } from '../core/session';
 export type { ConfidenceLevel, EvidenceItem, EvidenceSummary, ReconstructionStatus, ValidationStatus } from '../core/evidence/model';
 export type { ExecutionState, TraceEntry } from '../core/tracing/simulator';
+export type { NativeBranchRecord, NativeInsnRow, NativeSymState, SymVal } from '../core/tracing/nativeSymbolic';
 export type { SimValue } from '../core/tracing/stubs';
 export type { ProjectGraph, ProjectGraphNode, ProjectGraphEdge } from '../core/graph/projectGraph';
 export type { UnifiedResourceItem, ResourcePreviewPayload } from '../core/resources/explorer';

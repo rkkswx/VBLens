@@ -33,7 +33,7 @@ type Dialog =
 const MAX_TABS = 14;
 const SINGLE: Record<string, { title: string; kind: Tab['kind'] }> = {
   overview: { title: 'Overview', kind: 'overview' }, strings: { title: 'Strings', kind: 'strings' }, imports: { title: 'Imports', kind: 'imports' },
-  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, diff: { title: 'Binary Diff', kind: 'diff' }, tracer: { title: 'P-Code Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
+  declares: { title: 'API Declares', kind: 'declares' }, components: { title: 'References', kind: 'components' }, evidence: { title: 'Evidence', kind: 'evidence' }, pgraph: { title: 'Project Graph', kind: 'pgraph' }, resources: { title: 'Resources', kind: 'resources' }, diff: { title: 'Binary Diff', kind: 'diff' }, tracer: { title: 'Symbolic Tracer', kind: 'tracer' }, hex: { title: 'Hex view', kind: 'hex' },
 };
 
 export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShown }: {
@@ -559,7 +559,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
     { id: 'diff', label: 'Compare with another binary (Diff)', run: () => openSingle('diff') },
     { id: 'rephtml', label: 'Export HTML analysis report', run: () => exportReport('html') },
     { id: 'repmd', label: 'Export Markdown analysis report', run: () => exportReport('markdown') },
-    { id: 'trc', label: 'Open P-Code tracer simulator', run: () => openSingle('tracer') },
+    { id: 'trc', label: 'Open symbolic / P-Code tracer', run: () => openSingle('tracer') },
     { id: 'saveproj', label: 'Save analysis project (.vblens)', run: saveProjectFile },
     { id: 'loadproj', label: 'Load analysis project (.vblens)', run: loadProjectFile },
     { id: 'ref', label: 'Show references (components)', run: () => openSingle('components') },

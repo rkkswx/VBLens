@@ -56,8 +56,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Safe Internal P-Code Tracing Simulator</h3>
-      <p>Step through P-Code procedures inside a pure-TypeScript VM without ever running the target executable. Includes Step Into/Over, Continue, Breakpoints, Evaluation &amp; FPU Stacks, Locals/Args, explicit runtime stubs, Trace JSON export, and explicit <code>UNSUPPORTED</code> opcode reporting—powered by <code>visualbasic 0.7.2</code>.</p>
+      <h3>Safe Internal P-Code &amp; Native x86 Symbolic Tracer</h3>
+      <p>Step through P-Code or Native IA-32 procedures statically without ever executing the target binary. Tracks evaluation stacks, IA-32 registers (<code>EAX..EDI</code>), CPU flags, stack/frame slots, branch conditions (with <strong>Force Take / Skip</strong> overrides), breakpoints, explicit runtime stubs, and Trace JSON export.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Intelligence Graph, Resources &amp; Diff</h3>
@@ -118,7 +118,7 @@
 | **P-Code Opcode Table** | `visualbasic 0.2.1` | Upgraded to **`visualbasic 0.7.2`** (14 size fixes, 145 operand formats, `%F`/`%L`/`%N`/`%D` variable decoders) |
 | **Project Export (`.zip`)** | `.vbp`, `.frm`, `.bas`, `.cls`, raw pictures | Adds binary **`.frx`/`.ctx`** with real hex offsets, typed **`modWin32Api.bas`**, canonical OCX headers, PE **`VersionInfo`**, and 32-bit **`.res`** |
 | **Provenance & Reporting** | Basic heuristic flag | Full **Evidence** engine (`EXACT`..`UNRESOLVED`), inline review, JSON/CSV export, offline HTML/Markdown reports, and `npm run benchmark` |
-| **P-Code Debugging** | Static disassembly & decompile | Safe internal **P-Code Tracing Simulator** (breakpoints, stack/locals, explicit stubs, trace JSON) |
+| **Static Tracing** | Static disassembly & decompile | Safe internal **P-Code Tracing Simulator** + **Native x86 Symbolic Execution Tracer** (registers, flags, stack slots, branch Force Take/Skip, breakpoints, trace JSON) |
 | **Persistence** | TypeLib IndexedDB cache | **Annotation & Metadata Persistence** (SHA-256, IndexedDB auto-save/restore for renames, comments & evidence reviews, schema migrations, `.vblens` files) |
 | **Graph, Resources & Diff** | Per-procedure CFG | **Project Intelligence Graph**, **Unified Resource Explorer** (PE + FRX), and **Semantic Binary Diff** |
 | **MCP Server** | 28 tools | **37 tools** (+9 provenance, tracing, graph, dependency, resource, diff, and report tools) |
@@ -194,7 +194,7 @@ Open the local Vite URL (default `http://localhost:5174/`) and drop any VB5/VB6 
 ### Build & Verify
 ```bash
 npm run typecheck    # Strict TypeScript check
-npm run test:unit    # 19 core unit tests (including 37-tool MCP enumeration & deep diff)
+npm run test:unit    # 20 core unit tests (including Native x86 symbolic tracer, 37-tool MCP check & deep diff)
 npm run benchmark    # Ground-truth semantic benchmark
 npm run build        # Single-file web bundle (dist/index.html)
 npm run build:mcp    # Standalone MCP server (dist-mcp/vblens-mcp.mjs)
