@@ -93,6 +93,7 @@ export function DiffView({ baseFileName, onNavigateVA, say }: { baseFileName: st
                 <div key={'m:' + m.key} className="xitem" onClick={() => onNavigateVA(m.baseVA, true)}>
                   <span style={{ color: '#f5b84a', width: 22, flex: 'none' }}>~</span>
                   <span style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{m.key}</span>
+                  {m.behavioralFlags.map(fl => <span key={fl} className="dlayer-tag" style={{ marginLeft: 4 }}>{fl}</span>)}
                   <span className="faint" style={{ marginLeft: 'auto', fontSize: 11 }}>{hx(m.baseVA)} → {hx(m.targetVA)} · {m.reasons.join(', ')}</span>
                 </div>
               ))}

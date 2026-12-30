@@ -1,6 +1,7 @@
 // Checks of the decompiler's output passes that need no sample binary (run in CI):
 //   npx tsx tests/unit-test.ts
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { selectCases, type Line } from '../src/core/decompiler/native';
 import { negate, printE, type E } from '../src/core/decompiler/ir';
 import { declareLocals, exprType, apiStruct } from '../src/core/decompiler/types';
@@ -271,13 +272,14 @@ ok('project intelligence graph & unified resource explorer build typed edges and
   assert.equal(res[1].valid, false);
 });
 
-ok('semantic binary diff matches shifted VAs and analysis report separates exact vs inferred items', () => {
+ok('semantic binary diff matches shifted VAs, detects behavioral flags, and analysis report separates exact vs inferred items', () => {
   const base: BinaryDiffSnapshot = {
     fileName: 'v1.exe', sha256: '1'.repeat(64), projectName: 'App', compileMode: 'P-Code',
     sections: [{ name: '.text', vsize: 4096, rawSize: 4096 }],
     procedures: [
-      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x401000, size: 40, argBytes: 4, isPCode: true, fingerprint: 'aaaa' },
-      { key: 'Mod1.OldSub', name: 'OldSub', kind: 'proc', va: 0x401100, size: 20, argBytes: 0, isPCode: true, fingerprint: 'bbbb' },
+      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x401000, size: 40, argBytes: 4, isPCode: true, insnCount: 10, branchCount: 1, callees: ['user32!MessageBoxA'], strings: ['Hello'], fingerprint: 'aaaa' },
+      { key: 'Mod1.Check', name: 'Check', kind: 'proc', va: 0x401080, size: 32, argBytes: 0, isPCode: false, insnCount: 8, branchCount: 1, callees: [], strings: [], fingerprint: '1111' },
+      { key: 'Mod1.OldSub', name: 'OldSub', kind: 'proc', va: 0x401100, size: 20, argBytes: 0, isPCode: true, insnCount: 5, branchCount: 0, callees: [], strings: [], fingerprint: 'bbbb' },
     ],
     controls: [{ key: 'Form1.cmdOk', className: 'VB.CommandButton', caption: 'OK', propCount: 5, picCount: 0 }],
     dependencies: ['declare:user32!MessageBoxA'],
@@ -288,9 +290,11 @@ ok('semantic binary diff matches shifted VAs and analysis report separates exact
     ...base,
     fileName: 'v2.exe', sha256: '2'.repeat(64),
     procedures: [
-      // Shifted VA (0x402000 vs 0x401000) but identical fingerprint -> unchanged!
-      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x402000, size: 40, argBytes: 4, isPCode: true, fingerprint: 'aaaa' },
-      { key: 'Mod1.NewSub', name: 'NewSub', kind: 'proc', va: 0x402200, size: 30, argBytes: 0, isPCode: true, fingerprint: 'cccc' },
+      // Shifted VA (0x402000 vs 0x401000) but identical semantic fingerprint -> unchanged!
+      { key: 'Form1.Form_Load', name: 'Form_Load', kind: 'event', va: 0x402000, size: 40, argBytes: 4, isPCode: true, insnCount: 10, branchCount: 1, callees: ['user32!MessageBoxA'], strings: ['Hello'], fingerprint: 'aaaa' },
+      // Same size (32) but branch count & callee changed -> behavioral flags detected!
+      { key: 'Mod1.Check', name: 'Check', kind: 'proc', va: 0x402080, size: 32, argBytes: 0, isPCode: false, insnCount: 9, branchCount: 2, callees: ['kernel32!Sleep'], strings: [], fingerprint: '2222' },
+      { key: 'Mod1.NewSub', name: 'NewSub', kind: 'proc', va: 0x402200, size: 30, argBytes: 0, isPCode: true, insnCount: 7, branchCount: 1, callees: [], strings: [], fingerprint: 'cccc' },
     ],
     dependencies: ['declare:user32!MessageBoxA', 'declare:kernel32!Sleep'],
   };
@@ -299,6 +303,9 @@ ok('semantic binary diff matches shifted VAs and analysis report separates exact
   assert.equal(diff.procedures.unchangedCount, 1);
   assert.equal(diff.procedures.added.map(p => p.key).join(','), 'Mod1.NewSub');
   assert.equal(diff.procedures.removed.map(p => p.key).join(','), 'Mod1.OldSub');
+  assert.equal(diff.procedures.modified.length, 1);
+  assert.ok(diff.procedures.modified[0].behavioralFlags.includes('BRANCH_STRUCTURE_CHANGED'));
+  assert.ok(diff.procedures.modified[0].behavioralFlags.includes('ADDED_CALLS'));
   assert.deepEqual(diff.dependencies.added, ['declare:kernel32!Sleep']);
 
   const html = generateAnalysisReport({
@@ -310,6 +317,13 @@ ok('semantic binary diff matches shifted VAs and analysis report separates exact
   }, 'html');
   assert.match(html, /<!doctype html>/i);
   assert.match(html, /EXACT Facts/);
+});
+
+ok('MCP server registers exactly 37 unique tools across tools.ts and apptools.ts', () => {
+  const src = readFileSync('mcp/tools.ts', 'utf8') + '\n' + readFileSync('mcp/apptools.ts', 'utf8');
+  const names = [...src.matchAll(/server\.registerTool\(\s*'([^']+)'/g)].map(m => m[1]);
+  assert.equal(names.length, 37, `Expected 37 MCP tools, found ${names.length}`);
+  assert.equal(new Set(names).size, 37, 'Duplicate MCP tool names found');
 });
 
 console.log(`\n${n} checks passed`);

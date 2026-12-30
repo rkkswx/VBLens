@@ -1,12 +1,14 @@
-// Semantic, address-independent Binary & Procedure Diff for VB5/VB6 executables.
-// Matches objects, procedures, events, forms/controls, dependencies, strings, and
-// resources by semantic identity rather than raw virtual addresses.
+// Deep Semantic, address-independent Binary & Procedure Diff for VB5/VB6 executables.
+// Compares procedures using normalized instruction/operand shapes, CFG branch counts,
+// called API/symbol sets, and referenced string literals—detecting behavioral changes
+// even when addresses shift or byte sizes remain identical.
 
 import type { Image } from '../pe/pe';
 import type { VBProject } from '../vb/structures';
-import type { Analysis } from '../analysis/analysis';
+import { symbolName, type Analysis } from '../analysis/analysis';
 import type { ParsedForm } from '../vb/forms';
 import type { PCodeProc } from '../pcode/pcode';
+import { branchTarget, decode, isCall, isCondJmp, isUncondJmp } from '../x86/decoder';
 import { listUnifiedResources } from '../resources/explorer';
 
 export interface ProcDescriptor {
@@ -17,6 +19,10 @@ export interface ProcDescriptor {
   size: number;
   argBytes: number;
   isPCode: boolean;
+  insnCount: number;
+  branchCount: number;
+  callees: string[];
+  strings: string[];
   fingerprint: string;
 }
 
@@ -53,6 +59,10 @@ export interface ProcModification {
   baseVA: number;
   targetVA: number;
   sizeDelta: number;
+  branchDelta: number;
+  addedCallees: string[];
+  removedCallees: string[];
+  behavioralFlags: string[];
   reasons: string[];
 }
 
@@ -71,13 +81,104 @@ export interface BinaryDiffReport {
   strings: { added: string[]; removed: string[]; addedCount: number; removedCount: number };
 }
 
-function quickFingerprint(text: string): string {
+function fnv1a(text: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function analyzeNativeProcSemantics(img: Image, an: Analysis, va: number, end: number) {
+  const callees = new Set<string>();
+  const strings = new Set<string>();
+  const tokens: string[] = [];
+  let insnCount = 0;
+  let branchCount = 0;
+  let cur = va;
+  const maxEnd = Math.min(end, va + 0x10000);
+
+  while (cur < maxEnd && insnCount < 4096) {
+    const off = img.offsetOf(cur);
+    if (off < 0) break;
+    const ins = decode(img.bytes, off, cur);
+    if (!ins || ins.len <= 0) break;
+    insnCount++;
+
+    const isBr = isCondJmp(ins) || isUncondJmp(ins);
+    if (isBr) branchCount++;
+
+    if (isCall(ins)) {
+      const tgt = branchTarget(ins);
+      const sym = tgt !== undefined ? symbolName(an, tgt) : undefined;
+      if (sym) {
+        callees.add(sym);
+        tokens.push(`call:${sym}`);
+      } else {
+        tokens.push(`call:${ins.ops.map(o => o.t).join(',')}`);
+      }
+    } else if (isBr) {
+      tokens.push(`${ins.mn}:br`);
+    } else {
+      // Normalize operands: keep register names & small constants, abstract shifted VAs
+      const normOps = ins.ops.map(o => {
+        if (o.t === 'r') return `r:${o.r ?? ''}`;
+        if (o.t === 'i') {
+          const iv = o.v ?? 0;
+          const sl = an.strings.get(iv >>> 0);
+          if (sl) { strings.add(sl.text); return `str:${fnv1a(sl.text)}`; }
+          return Math.abs(iv) <= 0xffff ? `i:${iv}` : 'i:VA';
+        }
+        if (o.t === 'm') {
+          if (!o.base && !o.idx && o.disp !== undefined) {
+            const sym = symbolName(an, o.disp >>> 0);
+            return sym ? `m:${sym}` : 'm:VA';
+          }
+          return `m:${o.base ?? ''}+${o.disp !== undefined && Math.abs(o.disp) <= 0x1000 ? o.disp : 'D'}`;
+        }
+        return o.t;
+      });
+      tokens.push(`${ins.mn}:${normOps.join(',')}`);
+    }
+    cur += ins.len;
+  }
+
+  const sortedCallees = [...callees].sort();
+  const sortedStrings = [...strings].sort();
+  const fingerprint = fnv1a(`${branchCount}|${tokens.join(';')}|${sortedCallees.join(',')}`);
+  return { insnCount, branchCount, callees: sortedCallees, strings: sortedStrings, fingerprint };
+}
+
+function analyzePCodeProcSemantics(pc: PCodeProc) {
+  const callees = new Set<string>();
+  const strings = new Set<string>();
+  const tokens: string[] = [];
+  let branchCount = 0;
+
+  for (const ins of pc.insns) {
+    if (ins.cat === 'branch') branchCount++;
+    const normOps = ins.ops.map(o => {
+      if (o.k === 'l') return 'L'; // abstract shifted jump target offset
+      if (o.k === 'a') return `a:${o.v}`; // frame offset
+      if (o.k === 's') {
+        if (o.text.startsWith('"')) strings.add(o.text);
+        return `s:${o.text}`;
+      }
+      if (o.k === 'x' || o.k === 'c') {
+        const target = o.text.split(',')[0].trim();
+        if (target) callees.add(target);
+        return `${o.k}:${target}`;
+      }
+      return `${o.k}:${o.v}`;
+    });
+    tokens.push(`${ins.mn}(${normOps.join(',')})`);
+  }
+
+  const sortedCallees = [...callees].sort();
+  const sortedStrings = [...strings].sort();
+  const fingerprint = fnv1a(`${branchCount}|${tokens.join(';')}`);
+  return { insnCount: pc.insns.length, branchCount, callees: sortedCallees, strings: sortedStrings, fingerprint };
 }
 
 export function extractDiffSnapshot(
@@ -91,14 +192,7 @@ export function extractDiffSnapshot(
 ): BinaryDiffSnapshot {
   const procedures: ProcDescriptor[] = an.funcs.map(f => {
     const pc = pcode.get(f.va);
-    let fp: string;
-    if (pc) {
-      // Semantic P-Code fingerprint: sequence of mnemonics (independent of shifted addresses)
-      fp = quickFingerprint(pc.insns.map(i => i.mn).join(';'));
-    } else {
-      // Native fingerprint: size + argBytes + kind
-      fp = `${f.end - f.va}:${f.argBytes}:${f.kind}`;
-    }
+    const sem = pc ? analyzePCodeProcSemantics(pc) : analyzeNativeProcSemantics(img, an, f.va, f.end);
     return {
       key: f.fullName,
       name: f.name,
@@ -107,7 +201,11 @@ export function extractDiffSnapshot(
       size: f.end - f.va,
       argBytes: f.argBytes,
       isPCode: !!pc,
-      fingerprint: fp,
+      insnCount: sem.insnCount,
+      branchCount: sem.branchCount,
+      callees: sem.callees,
+      strings: sem.strings,
+      fingerprint: sem.fingerprint,
     };
   });
 
@@ -167,7 +265,7 @@ export function compareDiffSnapshots(base: BinaryDiffSnapshot, target: BinaryDif
   }
   for (const k of baseSec.keys()) if (!tgtSec.has(k)) secRemoved.push(k);
 
-  // Procedures & Events (matched by semantic key, ignoring shifted VAs)
+  // Procedures & Events (matched by semantic key, analyzing CFG + calls + normalized opcodes/operands)
   const baseProcs = new Map(base.procedures.map(p => [p.key, p]));
   const tgtProcs = new Map(target.procedures.map(p => [p.key, p]));
   const procAdded: ProcDescriptor[] = [], procRemoved: ProcDescriptor[] = [], procModified: ProcModification[] = [];
@@ -181,11 +279,55 @@ export function compareDiffSnapshots(base: BinaryDiffSnapshot, target: BinaryDif
       if (tp.kind === 'event') evAdded.push(k);
     } else {
       const reasons: string[] = [];
-      if (tp.size !== bp.size) reasons.push(`size ${bp.size} -> ${tp.size}`);
-      if (tp.argBytes !== bp.argBytes) reasons.push(`argBytes ${bp.argBytes} -> ${tp.argBytes}`);
-      if (tp.fingerprint !== bp.fingerprint) reasons.push('semantic fingerprint changed');
+      const behavioralFlags: string[] = [];
+      const baseCalleeSet = new Set(bp.callees);
+      const tgtCalleeSet = new Set(tp.callees);
+      const addedCallees = tp.callees.filter(c => !baseCalleeSet.has(c));
+      const removedCallees = bp.callees.filter(c => !tgtCalleeSet.has(c));
+      const baseStrSet = new Set(bp.strings);
+      const tgtStrSet = new Set(tp.strings);
+      const strChanged = tp.strings.some(s => !baseStrSet.has(s)) || bp.strings.some(s => !tgtStrSet.has(s));
+
+      if (tp.branchCount !== bp.branchCount) {
+        behavioralFlags.push('BRANCH_STRUCTURE_CHANGED');
+        reasons.push(`branches ${bp.branchCount} -> ${tp.branchCount}`);
+      }
+      if (addedCallees.length) {
+        behavioralFlags.push('ADDED_CALLS');
+        reasons.push(`+${addedCallees.length} call(s)`);
+      }
+      if (removedCallees.length) {
+        behavioralFlags.push('REMOVED_CALLS');
+        reasons.push(`-${removedCallees.length} call(s)`);
+      }
+      if (strChanged) {
+        behavioralFlags.push('STRING_REFS_CHANGED');
+        reasons.push('string refs changed');
+      }
+      if (tp.argBytes !== bp.argBytes) {
+        behavioralFlags.push('SIGNATURE_CHANGED');
+        reasons.push(`argBytes ${bp.argBytes} -> ${tp.argBytes}`);
+      }
+      if (tp.fingerprint !== bp.fingerprint) {
+        if (!behavioralFlags.length) behavioralFlags.push('OPCODE_LOGIC_CHANGED');
+        reasons.push('normalized opcode/operand fingerprint changed');
+      } else if (tp.size !== bp.size) {
+        reasons.push(`size ${bp.size} -> ${tp.size}`);
+      }
+
       if (reasons.length) {
-        procModified.push({ key: k, kind: tp.kind, baseVA: bp.va, targetVA: tp.va, sizeDelta: tp.size - bp.size, reasons });
+        procModified.push({
+          key: k,
+          kind: tp.kind,
+          baseVA: bp.va,
+          targetVA: tp.va,
+          sizeDelta: tp.size - bp.size,
+          branchDelta: tp.branchCount - bp.branchCount,
+          addedCallees,
+          removedCallees,
+          behavioralFlags,
+          reasons,
+        });
         if (tp.kind === 'event') evModified.push(k);
       } else {
         unchangedCount++;

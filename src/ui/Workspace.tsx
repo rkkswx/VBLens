@@ -760,7 +760,7 @@ export function Workspace({ data, onOpen, onClose, onSwitch, initialShow, onShow
             // selection survive switching tabs
             <div key={t.id} className={'tabpane' + (t.id === activeId ? '' : ' hidden')}>
               <TabPane tab={t} hidden={t.id !== activeId} ov={ov} gen={gen} updTab={updTab} navigate={navigate} openProc={openProc} openObject={openObject} openSingle={openSingle}
-                makeResolver={makeResolver} onPeek={onPeek} codeContext={codeContext} showXrefs={showXrefs} rename={rename} say={say} tlb={openTlb} nameOf={nameOf} menu={openMenu} />
+                makeResolver={makeResolver} onPeek={onPeek} codeContext={codeContext} showXrefs={showXrefs} rename={rename} say={say} tlb={openTlb} nameOf={nameOf} menu={openMenu} onPersist={persistSnapshot} />
             </div>
           ))}
         </div>
@@ -822,6 +822,7 @@ interface BodyProps {
   tlb: () => void;
   nameOf: (va: number) => string;
   menu: (e: React.MouseEvent, items: MenuItem[]) => void;
+  onPersist: () => Promise<void>;
 }
 
 const TabPane = memo(function TabPane(p: BodyProps & { hidden: boolean }) {
@@ -1040,7 +1041,7 @@ function ComponentsBody({ tlb }: BodyProps) {
   );
 }
 
-function EvidenceBody({ gen, navigate, ov, say }: BodyProps) {
+function EvidenceBody({ gen, navigate, ov, say, onPersist }: BodyProps) {
   const [rev, setRev] = useState(0);
   const r = useRpc<{ items: EvidenceItem[]; summary: EvidenceSummary }>('evidence', [], gen + rev);
   if (!r.data) return <Loading err={r.error} />;
@@ -1049,6 +1050,7 @@ function EvidenceBody({ gen, navigate, ov, say }: BodyProps) {
       await rpc.call('setEvidenceReview', [id, status, note]);
       invalidateCache();
       setRev(x => x + 1);
+      await onPersist();
     } catch (e) { say('Review failed: ' + (e as Error).message, true); }
   };
   const onExport = async (format: 'json' | 'csv') => {

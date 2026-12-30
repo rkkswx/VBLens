@@ -1,8 +1,8 @@
 # VBLens Advanced Upgrade — Phase 0 Architecture & Reference Audit
 
-**Baseline Repository:** `rkkswx/VBLens` (branch `feat/vb6-project-reconstructor`, 4 commits ahead of `SoWhatNaniv/VBLens:main` `08df543`)  
-**Audit Date:** 2026-12-30  
-**Scope:** Static-only VB5/VB6 reverse-engineering workstation upgrade (Phase 0 Audit; no Phase 1–6 implementation yet).
+**Baseline Repository:** `rkkswx/VBLens` (branch `workstation`, built on `SoWhatNaniv/VBLens:main` `08df543`)  
+**Last Synchronized:** 2026-12-30 (Phases 0–6 Implemented)  
+**Scope:** Static-only VB5/VB6 reverse-engineering workstation upgrade. All Phase 0–6 foundations are now implemented and verified; see Section 6 for next-stage deep analysis priorities.
 
 ---
 
@@ -23,27 +23,18 @@ VBLens is a TypeScript/React/Vite/Electron application with a clean separation b
 | **Session & Export** | `session.ts` | Stateful analysis facade (`Session`), rename/comment maps, search/deepCallers, `exportZip()` (`fflate`) generating VB6 IDE-ready `.vbp`, `.frm`/`.frx`, `.ctl`/`.ctx`, `.bas`, `.cls`, `modWin32Api.bas`, `.res`, and raw `resources/`. |
 
 ### 1.2 UI Layer (`src/ui/`)
-- **Views:** `Overview`, `CodeView` (decompiled VB), `DisasmView` (x86/P-Code), `GraphView` (per-procedure CFG), `FormDesigner` (twips-accurate layout, Z-order fix, ActiveX classic previews, **Layers** visibility/Z-order drawer, **Embedded Assets** gallery *(fork)*), `HexView`, `Tables` (Strings, Imports, API Declares).
-- **Inspector:** `ProcInspector` (callers, deep callers, callees, strings), `ControlInspector` (events, properties, embedded picture preview/download *(fork)*), `FileInspector`.
-- **Persistence:** Only `src/ui/tlbstore.ts` (IndexedDB store `vblens/typelibs` for user-loaded `.ocx`/`.tlb` files). **No analysis session persistence** (renames, comments, forms, or cached analysis results are lost on reload).
+- **Views:** `Overview`, `CodeView`, `DisasmView`, `GraphView` (per-procedure CFG), `FormDesigner` (twips-accurate layout, Z-order fix, ActiveX classic previews, **Layers** drawer, **Embedded Assets** gallery), `EvidenceView`, `PCodeTracerView`, `ProjectGraphView`, `ResourceExplorerView`, `DiffView`, `HexView`, `Tables`.
+- **Inspector:** `ProcInspector`, `ControlInspector` (with embedded picture preview/download), `FileInspector` (with binary SHA-256).
+- **Persistence:** `src/ui/tlbstore.ts` (IndexedDB TypeLib cache) + `src/ui/projectStore.ts` & `src/core/database/schema.ts` (**Annotation & Metadata Persistence**: SHA-256 verification, versioned schema v1 + migrations, IndexedDB auto-save/auto-restore for renames, comments, and evidence reviews, plus portable gzip-compressed `.vblens` files). *Note: snapshots persist binary metadata, statistics, and analyst annotations rather than full disassembly/CFG caches.*
 
 ### 1.3 MCP Server (`mcp/`)
-Already exposes **28 tools** across `mcp/tools.ts` (24 analysis tools) and `mcp/apptools.ts` (4 live-app tools):
-- File lifecycle: `vb_open_file`, `vb_list_files`, `vb_close_file`
-- Inspection: `vb_get_overview`, `vb_list_objects`, `vb_list_procedures`, `vb_decompile`, `vb_decompile_object`, `vb_disassemble`, `vb_get_cfg`, `vb_get_procedure_info`, `vb_get_xrefs`, `vb_list_strings`, `vb_list_imports`, `vb_list_api_declares`, `vb_get_form`, `vb_search`, `vb_search_code`, `vb_resolve_address`, `vb_read_bytes`
-- Annotations/Export: `vb_rename`, `vb_set_comment`, `vb_load_type_library`, `vb_export_project`
-- Live UI sync: `vb_app_status`, `vb_open_app`, `vb_get_user_view`, `vb_show_in_app`
-
-### 1.4 Fork vs Upstream Delta (`rkkswx/VBLens` vs `SoWhatNaniv/VBLens`)
-Working baseline is **`rkkswx/VBLens`** (`feat/vb6-project-reconstructor`), which preserves 100% of upstream and adds 4 verified commits:
-1. `0619511` — `CheckBox.Value` 1-byte fix, `ScaleMode=3` twips scaling fix, sibling Z-order fix, popup-only menu bar fix, ActiveX classic visual previews (open as upstream PR #1).
-2. `b02c6ba` — Upgrade `pcode-opcodes.json` from `visualbasic 0.2.1` → `0.7.2` + variable-length operand decoders (`%F`, `%L`, `%N`, `%D`).
-3. `950bd39` — `reconstructor.ts`: binary `.frx`/`.ctx` builder, Win32 API catalog (`modWin32Api.bas`), OCX GUID catalog, PE `RT_VERSION` + 32-bit `.res` builder.
-4. `de4eb2b` — Form Designer **Layers** (visibility + Bring-to-Front) and **Embedded Assets** gallery + `ControlInspector` image preview/download.
+Exposes **37 verified tools** (`33` in `mcp/tools.ts` + `4` in `mcp/apptools.ts`, asserted by `tests/unit-test.ts`):
+- Original 28 tools: file lifecycle, overview/objects/procedures, decompile/disasm/CFG/xrefs, strings/imports/declares/forms, search/resolve/read_bytes, rename/comment/typelib/export, live-app sync.
+- Phase 6 additions (9 tools): `vb_get_evidence`, `vb_get_review_items`, `vb_trace_pcode`, `vb_get_execution_state`, `vb_get_project_graph`, `vb_get_dependencies`, `vb_get_resources`, `vb_compare_binaries`, `vb_get_analysis_report`.
 
 ### 1.5 Current Test Coverage
-- `tests/unit-test.ts`: 13 unit checks (native `Select Case`, IR negation, expression types, local decls, Win32 structs, ActiveX typelibs, P-Code `0.7.2` opcodes, `.frx`/reconstructor).
-- Sample/corpus scripts: `tests/forms-test.ts`, `tests/session-test.ts`, `tests/corpus.ts`, `mcp/smoke.ts`.
+- `tests/unit-test.ts`: **19 unit checks** (native `Select Case`, IR negation, expression types, local decls, Win32 structs, ActiveX typelibs, P-Code `0.7.2` opcodes, `.frx`/reconstructor, evidence provenance/CSV/JSON, P-Code VM simulator, SHA-256/`.vblens` persistence, project graph & unified resource bounds, deep semantic diff with behavioral flags, and exact 37-tool MCP enumeration).
+- `tests/benchmark.ts` (`npm run benchmark`): 9 ground-truth semantic checks (currently fixture-based; real multi-binary corpus expansion is tracked as a next-stage priority).
 
 ---
 

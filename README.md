@@ -119,7 +119,7 @@
 | **Project Export (`.zip`)** | `.vbp`, `.frm`, `.bas`, `.cls`, raw pictures | Adds binary **`.frx`/`.ctx`** with real hex offsets, typed **`modWin32Api.bas`**, canonical OCX headers, PE **`VersionInfo`**, and 32-bit **`.res`** |
 | **Provenance & Reporting** | Basic heuristic flag | Full **Evidence** engine (`EXACT`..`UNRESOLVED`), inline review, JSON/CSV export, offline HTML/Markdown reports, and `npm run benchmark` |
 | **P-Code Debugging** | Static disassembly & decompile | Safe internal **P-Code Tracing Simulator** (breakpoints, stack/locals, explicit stubs, trace JSON) |
-| **Persistence** | TypeLib IndexedDB cache | Full **Analysis Database** (SHA-256, IndexedDB auto-save/restore, schema migrations, `.vblens` files) |
+| **Persistence** | TypeLib IndexedDB cache | **Annotation & Metadata Persistence** (SHA-256, IndexedDB auto-save/restore for renames, comments & evidence reviews, schema migrations, `.vblens` files) |
 | **Graph, Resources & Diff** | Per-procedure CFG | **Project Intelligence Graph**, **Unified Resource Explorer** (PE + FRX), and **Semantic Binary Diff** |
 | **MCP Server** | 28 tools | **37 tools** (+9 provenance, tracing, graph, dependency, resource, diff, and report tools) |
 
@@ -194,7 +194,7 @@ Open the local Vite URL (default `http://localhost:5174/`) and drop any VB5/VB6 
 ### Build & Verify
 ```bash
 npm run typecheck    # Strict TypeScript check
-npm run test:unit    # 18 core unit tests
+npm run test:unit    # 19 core unit tests (including 37-tool MCP enumeration & deep diff)
 npm run benchmark    # Ground-truth semantic benchmark
 npm run build        # Single-file web bundle (dist/index.html)
 npm run build:mcp    # Standalone MCP server (dist-mcp/vblens-mcp.mjs)
